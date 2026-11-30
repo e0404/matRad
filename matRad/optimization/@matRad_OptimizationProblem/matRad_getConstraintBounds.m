@@ -1,13 +1,13 @@
 function [cl,cu] = matRad_getConstraintBounds(optiProb,cst)
 % matRad IPOPT get constraint bounds wrapper function
 % 
-% call
+% call:
 %   [cl,cu] = matRad_getConstraintBounds(optiProb,cst)
 %
-% input
+% input:
 %   cst:            matRad cst struct
 %
-% output
+% output:
 %   cl: lower bounds on constraints
 %   cu: lower bounds on constraints
 %
@@ -16,7 +16,7 @@ function [cl,cu] = matRad_getConstraintBounds(optiProb,cst)
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
-% Copyright 2016 the matRad development team. 
+% Copyright 2016-2026 the matRad development team.
 % 
 % This file is part of the matRad project. It is subject to the license 
 % terms in the LICENSE file found in the top-level directory of this 
@@ -39,7 +39,7 @@ cu = [];
 for  i = 1:size(cst,1)
 
     % Only take OAR or target VOI.
-    if ~any(cellfun(@isempty,cst{i,4})) && ( isequal(cst{i,3},'OAR') || isequal(cst{i,3},'TARGET') )
+    if ~any(cellfun(@isempty,cst{i,4})) && any(strcmp(cst{i,3},{'OAR','TARGET','EXTERNAL'}))
 
         % loop over the number of constraints for the current VOI
         for j = 1:numel(cst{i,6})

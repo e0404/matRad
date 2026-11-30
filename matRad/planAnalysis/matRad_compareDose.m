@@ -1,11 +1,11 @@
 function [gammaCube,gammaPassRate,hfig] = matRad_compareDose(cube1, cube2, ct, cst,enable , contours, pln, criteria, n,localglobal)
 % Comparison of two dose cubes in terms of gamma index, absolute and visual difference
 %
-% call
+% call:
 %   [gammaCube,gammaPassRate,hfig] = matRad_compareDose(cube1, cube2, ct, cst)
 %   [gammaCube,gammaPassRate,hfig] = matRad_compareDose(cube1, cube2, ct, cst,enable , contours, pln, criteria, n,localglobal)
 %
-% input
+% input:
 %   cube1:         dose cube 1 as an M x N x O array
 %   cube2:         dose cube 2 as an M x N x O array
 %   ct:            ct struct with ct cube
@@ -29,7 +29,7 @@ function [gammaCube,gammaPassRate,hfig] = matRad_compareDose(cube1, cube2, ct, c
 %                  normalization 
 %
 %
-% output
+% output:
 %
 %   gammaCube:      result of gamma index calculation
 %   gammaPassRate:  rate of voxels passing the specified gamma criterion
@@ -44,7 +44,7 @@ function [gammaCube,gammaPassRate,hfig] = matRad_compareDose(cube1, cube2, ct, c
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
-% Copyright 2015 the matRad development team.
+% Copyright 2015-2026 the matRad development team.
 %
 % This file is part of the matRad project. It is subject to the license
 % terms in the LICENSE file found in the top-level directory of this
@@ -148,6 +148,9 @@ if enable(1) == 1
     % Calculate absolute difference cube and dose windows for plots
     differenceCube  = cube1-cube2;
     doseDiffWindow  = [-max(abs(differenceCube(:))) max(abs(differenceCube(:)))];
+    if doseDiffWindow(1)==0 && doseDiffWindow(2)==0
+        doseDiffWindow(2) = 1;
+    end
     %doseGammaWindow = [0 max(gammaCube(:))];
     doseGammaWindow = [0 2]; %We choose 2 as maximum value since the gamma colormap has a sharp cut in the middle
     
@@ -173,8 +176,9 @@ if enable(1) == 1
             hfig.(planeName{plane}).('cube1').Ct,...
             hfig.(planeName{plane}).('cube1').Contour,...
             hfig.(planeName{plane}).('cube1').IsoDose] = ...
-            matRad_plotSliceWrapper(gca,ct,cstHandle,1,cube1,plane,sliceName{plane},[],[],colorcube,jet,doseWindow,[],100);
-        
+            matRad_plotSlice(ct, 'axesHandle', gca, 'cst', cstHandle, 'cubeIdx', 1, 'dose', cube1, 'plane', plane, 'slice', sliceName{plane}, 'contourColorMap', colorcube, 'doseColorMap', jet, 'doseWindow', doseWindow, 'voiSelection', 100);
+            %matRad_plotSliceWrapper(gca,ct,cstHandle,1,cube1,plane,sliceName{plane},[],[],colorcube,jet,doseWindow,[],100);
+            
         % Plot Dose 2
         hfig.(planeName{plane}).('cube2').Axes = subplot(2,2,2,colorSpec{:});
         [hfig.(planeName{plane}).('cube2').CMap,...
@@ -182,7 +186,8 @@ if enable(1) == 1
             hfig.(planeName{plane}).('cube2').Ct,...
             hfig.(planeName{plane}).('cube2').Contour,...
             hfig.(planeName{plane}).('cube2').IsoDose] = ...
-            matRad_plotSliceWrapper(gca,ct,cstHandle,1,cube2,plane,sliceName{plane},[],[],colorcube,jet,doseWindow,[],100);
+            matRad_plotSlice(ct, 'axesHandle', gca, 'cst', cstHandle, 'cubeIdx', 1, 'dose', cube2, 'plane', plane, 'slice', sliceName{plane}, 'contourColorMap', colorcube, 'doseColorMap', jet, 'doseWindow', doseWindow, 'voiSelection', 100);
+        %matRad_plotSliceWrapper(gca,ct,cstHandle,1,cube2,plane,sliceName{plane},[],[],colorcube,jet,doseWindow,[],100);
         
         % Plot absolute difference
         hfig.(planeName{plane}).('diff').Axes = subplot(2,2,3,colorSpec{:});
@@ -191,7 +196,8 @@ if enable(1) == 1
             hfig.(planeName{plane}).('diff').Ct,...
             hfig.(planeName{plane}).('diff').Contour,...
             hfig.(planeName{plane}).('diff').IsoDose] = ...
-            matRad_plotSliceWrapper(gca,ct,cstHandle,1,differenceCube,plane,sliceName{plane},[],[],colorcube,diffCMap,doseDiffWindow,[],100);
+            matRad_plotSlice(ct, 'axesHandle', gca, 'cst', cstHandle, 'cubeIdx', 1, 'dose', differenceCube, 'plane', plane, 'slice', sliceName{plane}, 'contourColorMap', colorcube, 'doseColorMap', diffCMap, 'doseWindow', doseDiffWindow, 'voiSelection', 100);
+            %matRad_plotSliceWrapper(gca,ct,cstHandle,1,differenceCube,plane,sliceName{plane},[],[],colorcube,diffCMap,doseDiffWindow,[],100);
         
         % Plot gamma analysis
         hfig.(planeName{plane}).('gamma').Axes = subplot(2,2,4,colorSpec{:});
@@ -201,7 +207,8 @@ if enable(1) == 1
             hfig.(planeName{plane}).('gamma').Ct,...
             hfig.(planeName{plane}).('gamma').Contour,...
             hfig.(planeName{plane}).('gamma').IsoDose]=...
-            matRad_plotSliceWrapper(gca,ct,cstHandle,1,gammaCube,plane,sliceName{plane},[],[],colorcube,gammaCMap,doseGammaWindow,[],100);
+            matRad_plotSlice(ct, 'axesHandle', gca, 'cst', cstHandle, 'cubeIdx', 1, 'dose', gammaCube, 'plane', plane, 'slice', sliceName{plane}, 'contourColorMap', colorcube, 'doseColorMap', gammaCMap, 'doseWindow', doseGammaWindow, 'voiSelection', 100);
+            %matRad_plotSliceWrapper(gca,ct,cstHandle,1,gammaCube,plane,sliceName{plane},[],[],colorcube,gammaCMap,doseGammaWindow,[],100);
         
         % Adjusting axes
         matRad_plotAxisLabels(hfig.(planeName{plane}).('cube1').Axes,ct,plane,sliceName{plane},[],100);

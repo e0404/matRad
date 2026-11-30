@@ -4,7 +4,7 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
-% Copyright 2024 the matRad development team.
+% Copyright 2024-2026 the matRad development team.
 %
 % This file is part of the matRad project. It is subject to the license
 % terms in the LICENSE file found in the top-level directory of this
@@ -32,6 +32,9 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
         bioModel;                   %Biological Model
         radiationMode;              %Radiation Mode
         machine;                    %Machine
+        enableGPU = false;          %Enable computation on the GPU (experimenta, default false)
+        ignoreOutsideDensities       % Ignore densities outside of cst contours
+        useGivenEqDensityCube;      % Use the given density cube ct.cube and omit conversion from cubeHU.
     end
 
     properties (Access = protected)
@@ -145,8 +148,9 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             %ones given in the propStf struct
             if isfield(pln,'propStf') && isstruct(pln.propStf)
                 plnStruct = pln.propStf; %get remaining fields
-                if isfield(plnStruct,'generator') && ~isempty(plnStruct.generator) && ~any(strcmp(plnStruct.generator,this.shortName))
-                    matRad_cfg.dispWarning('Inconsistent stf generators given! pln asks for ''%s'', but you are using ''%s''!',plnStruct.generator,this.shortName);
+                if isfield(plnStruct, 'generator') && ~isempty(plnStruct.generator) && ~any(strcmpi(plnStruct.generator, this.shortName))
+                    matRad_cfg.dispWarning('Inconsistent stf generators given! pln asks for ''%s'', but you are using ''%s''!', ...
+                                           strjoin(cellstr(plnStruct.generator), ', '), this.shortName);
                 end
                 if isfield(plnStruct,'generator')
                     plnStruct = rmfield(plnStruct, 'generator'); % generator field is no longer needed and would throw an exception
@@ -155,8 +159,6 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
                 plnStruct = struct();
             end
 
-            fields = fieldnames(plnStruct);
-
             %Set up warning message
             if warnWhenPropertyChanged
                 warningMsg = 'Property in stf generator overwritten from pln.propStf';
@@ -164,41 +166,8 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
                 warningMsg = '';
             end
 
-            % iterate over all fieldnames and try to set the
-            % corresponding properties inside the stf generator
-            if matRad_cfg.isOctave
-                c2sWarningState = warning('off','Octave:classdef-to-struct');
-            end
+            matRad_assignPropertiesFromStruct(this,plnStruct,true,warningMsg);
 
-            for i = 1:length(fields)
-                try
-                    field = fields{i};
-                    if matRad_ispropCompat(this,field)
-                        this.(field) = matRad_recursiveFieldAssignment(this.(field),plnStruct.(field),true,warningMsg);
-                    else
-                        matRad_cfg.dispWarning('Not able to assign property ''%s'' from pln.propStf to stf generator!',field);
-                    end
-                catch ME
-                    % catch exceptions when the stf generator has no
-                    % properties which are defined in the struct.
-                    % When defining an engine with custom setter and getter
-                    % methods, custom exceptions can be caught here. Be
-                    % careful with Octave exceptions!
-                    if ~isempty(warningMsg)
-                        matRad_cfg = MatRad_Config.instance();
-                        switch ME.identifier
-                            case 'MATLAB:noPublicFieldForClass'
-                                matRad_cfg.dispWarning('Not able to assign property from pln.propStf to stf generator: %s',ME.message);
-                            otherwise
-                                matRad_cfg.dispWarning('Problem while setting up stf generator from struct:%s %s',field,ME.message);
-                        end
-                    end
-                end
-            end
-
-            if matRad_cfg.isOctave
-                warning(c2sWarningState.state,'Octave:classdef-to-struct');
-            end
         end
     end
 
@@ -214,13 +183,22 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             % Instance of MatRad_Config class
             matRad_cfg = MatRad_Config.instance();
             matRad_cfg.dispInfo('matRad: Generating stf struct with generator ''%s''... ',this.name);
-
-            this.ct = ct;
-            this.cst = cst;
+            
+            if this.enableGPU
+                this.ct = matRad_moveCtToGPU(ct);
+                this.cst = matRad_moveCstToGPU(cst);
+            else
+                this.ct = ct;
+                this.cst = cst;
+            end
 
             this.initialize();
             this.createPatientGeometry();
             stf = this.generateSourceGeometry();
+            propStruct = this.getProperties();
+            for i = 1:size(stf,2)
+                stf(i).props = propStruct;
+            end
         end
     end
 
@@ -308,15 +286,40 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             % Convert linear indices to 3D voxel coordinates
             this.voxTargetWorldCoords = matRad_cubeIndex2worldCoords(V, this.ct);
 
-            % take only voxels inside patient
-            V = [this.cst{:,4}];
-            V = unique(vertcat(V{:}));
+            this.preprocessCt();
+        end
 
-            % ignore densities outside of contours
-            eraseCtDensMask = ones(prod(this.ct.cubeDim), 1);
-            eraseCtDensMask(V) = 0;
-            for i = 1:this.ct.numOfCtScen
-                this.ct.cube{i}(eraseCtDensMask == 1) = 0;
+        function preprocessCt(this)
+            % Applies ignoreOutsideDensities / useGivenEqDensityCube to this.ct
+            % and provides the rED/rSP cube this.ct.cube
+
+            matRad_cfg = MatRad_Config.instance();
+
+            useGivenCube = this.useGivenEqDensityCube;
+            if useGivenCube && ~isfield(this.ct,'cube')
+                matRad_cfg.dispWarning('HU Conversion requested to be omitted but no ct.cube exists! Will override and do the conversion anyway!');
+                useGivenCube = false;
+            end
+
+            if this.ignoreOutsideDensities
+                % ignore densities outside of contours
+                V = [this.cst{:,4}];
+                V = unique(vertcat(V{:}));
+                eraseCtDensMask = true(prod(this.ct.cubeDim), 1);
+                eraseCtDensMask(V) = false;
+                for i = 1:this.ct.numOfCtScen
+                    this.ct.cubeHU{i}(eraseCtDensMask) = -1000;
+                    if useGivenCube
+                        % the given cube is not re-converted from cubeHU below, so mask it directly
+                        this.ct.cube{i}(eraseCtDensMask) = 0;
+                    end
+                end
+            end
+
+            if useGivenCube
+                matRad_cfg.dispInfo('Omitting HU to rED/rSP conversion and using existing ct.cube!\n');
+            else
+                this.ct = matRad_calcWaterEqD(this.ct, this.radiationMode); % Maybe we can avoid duplicating the CT here?
             end
         end
 
@@ -334,7 +337,12 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             % make the whole calculation more modular)
             throw(MException('MATLAB:class:AbstractMember','Abstract function generateSourceGeometry of your StfGenerator needs to be implemented!'));
         end
-    end
+
+        function s = getProperties(this)
+            s.ignoreOutsideDensities = this.ignoreOutsideDensities;
+            s.useGivenEqDensityCube = this.useGivenEqDensityCube;
+        end
+    end   
 
     methods (Static)
         function generator = getGeneratorFromPln(pln, warnDefault)
@@ -354,22 +362,21 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             classList = matRad_StfGeneratorBase.getAvailableGenerators(pln);
 
             % Check for a valid engine, and if the given engine isn't valid set boolean
-            % to initiliaze default engine at the end of this function
+            % to initialize default engine at the end of this function
             if isfield(pln,'propStf') && isa(pln.propStf, mfilename('class'))
                 generator = pln.propStf;
             elseif isfield(pln,'propStf') && isstruct(pln.propStf) && isfield(pln.propStf,'generator')
-                if ischar(pln.propStf.generator) || isstring(pln.propStf.generator)
-                    matchGenerators = strcmpi({classList(:).shortName},pln.propStf.generator);
-                    if any(matchGenerators)
-                        %instantiate engine
-                        generatorHandle = classList(matchGenerators).handle;
-                        generator = generatorHandle(pln);
-                    else
-                        initDefaultGenerator = true;
-                    end
+                [ix, reason] = matRad_resolveClassSelection(pln.propStf.generator, classList, ...
+                                                            @() matRad_StfGeneratorBase.getAvailableGenerators(), pln);
+                if ~isempty(ix)
+                    % instantiate generator
+                    generatorHandle = classList(ix).handle;
+                    generator = generatorHandle(pln);
                 else
+                    matRad_cfg.dispSelectionFallback('Stf generator requested in pln.propStf.generator cannot be used: %s.', reason);
+                    % the default generator would report the request as inconsistent
+                    pln.propStf = rmfield(pln.propStf, 'generator');
                     initDefaultGenerator = true;
-                    matRad_cfg.dispWarning('pln.propStf.generator field not valid!');
                 end
             else
                 initDefaultGenerator = true;
@@ -407,15 +414,15 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
         end
 
         function classList = getAvailableGenerators(pln,optionalPaths)
-            % Returns a list of names and coresponding handle for stf
+            % Returns a list of names and corresponding handle for stf
             % generators. Returns all stf generators when no arg is
-            %   given. If no generators are found return gonna be empty.
+            % given. If no generators are found return gonna be empty.
             %
             % call:
             %   classList = matRad_StfGeneratorBase.getAvailableGenerators(pln,optional_path)
             %
             % input:
-            %   pln:            containing proposed generator and machine file informations
+            %   pln:            containing proposed generator and machine file information
             %   optionalPath:   cell array of other folders to search in
             %
             % returns:
@@ -446,6 +453,13 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
             %Get available, valid classes through call to matRad helper function
             %for finding subclasses
             persistent allAvailableStfGenerators lastOptionalPaths
+            
+            %First we do a sanity check if persistently stored metaclasses are valid
+            if ~matRad_cfg.isOctave && ~isempty(allAvailableStfGenerators) && ~all(cellfun(@isvalid,allAvailableStfGenerators))
+                matRad_cfg.dispWarning('Found invalid Steering Geometry Generators, updating cache.');
+                allAvailableStfGenerators = [];
+            end
+
             if isempty(allAvailableStfGenerators) || (~isempty(lastOptionalPaths) && ~isequal(lastOptionalPaths, optionalPaths))
                 lastOptionalPaths = optionalPaths;
                 allAvailableStfGenerators = matRad_findSubclasses(mfilename('class'),'folders',optionalPaths,'includeAbstract',false);
@@ -503,14 +517,16 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
         function [available,msg] = isAvailable(pln,machine)
             % return a boolean if the generator is is available for the given pln
             % struct. Needs to be implemented in non abstract subclasses
+            %
             % input:
-            % - pln:        matRad pln struct
-            % - machine:    optional machine to avoid loading the machine from
+            %   pln:        matRad pln struct
+            %   machine:    optional machine to avoid loading the machine from
             %               disk (makes sense to use if machine already loaded)
+            %
             % output:
-            % - available:  boolean value to check if the dose engine is
+            %   available:  boolean value to check if the dose engine is
             %               available for the given pln/machine
-            % - msg:        msg to elaborate on availability. If not available,
+            %   msg:        msg to elaborate on availability. If not available,
             %               a msg string indicates an error during the check
             %               if available, indicates a warning that not all
             %               information was present in the machine file and
@@ -525,5 +541,6 @@ classdef (Abstract) matRad_StfGeneratorBase < handle
         function machine = loadMachine(radiationMode,machineName)
             machine = matRad_loadMachine(struct('radiationMode',radiationMode,'machine',machineName));
         end
+
     end
 end
