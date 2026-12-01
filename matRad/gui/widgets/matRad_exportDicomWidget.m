@@ -20,8 +20,9 @@ classdef matRad_exportDicomWidget < matRad_Widget
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% 
 
     properties
-        % variables to export (pln last, the RTPlan references the other objects)
-        variables = {'ct', 'cst', 'resultGUI', 'pln'}
+        % variables to export, in export order (the RTPlan references the RTStruct and is
+        % referenced by the RTDoses)
+        variables = {'ct', 'cst', 'pln', 'resultGUI'}
     end
 
     properties (Constant)

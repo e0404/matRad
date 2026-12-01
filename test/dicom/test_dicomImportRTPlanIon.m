@@ -52,6 +52,29 @@ w = rand(testData.stf.totalNumOfBixels, 1) + 0.1;
 assertEqual(strtrim(info.IonBeamSequence.Item_1.PrimaryDosimeterUnit), 'MU');
 assertElementsAlmostEqual(imported, expected, 'relative', 1e-5);
 
+function test_exportMUUsesMachineCalibration
+% without numParticlesPerMU in the stf (e.g. imported plans), the MU calibration of the machine is used
+helper_skipOnOctave();
+restoreUserFolders = helper_addMUMachine(); %#ok<NASGU>
+testData = load('protons_testData.mat');
+testData.pln.machine = 'MUTest';
+if isfield(testData.stf, 'ray') && isfield(testData.stf(1).ray, 'numParticlesPerMU')
+    for i = 1:numel(testData.stf)
+        testData.stf(i).ray = rmfield(testData.stf(i).ray, 'numParticlesPerMU');
+    end
+end
+w = rand(size(testData.resultGUI.w)) + 0.1;
+
+[expected, imported, info] = helper_roundTrip(testData, w, 'MU', 'dicomRoundTripMUMachineCalibration');
+assertElementsAlmostEqual(imported, expected, 'relative', 1e-5);
+
+machine = matRad_loadMachine(testData.pln);
+energies = [testData.stf(1).ray.energy];
+numParticlesPerMU = arrayfun(@(e) matRad_DicomImporter.getNumParticlesPerMU(e, machine), energies);
+beamW = w(1:testData.stf(1).totalNumOfBixels);
+assertElementsAlmostEqual(info.IonBeamSequence.Item_1.FinalCumulativeMetersetWeight, ...
+                          sum(beamW(:)' * 1e6 ./ numParticlesPerMU), 'relative', 1e-5);
+
 function test_roundTripMUWithoutMachineDataImportsAsNP
 helper_skipOnOctave();
 testData = load('protons_testData.mat');

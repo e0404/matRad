@@ -70,6 +70,27 @@ helper_skipOnOctave();
 [exportDir, resultGUI] = helper_exportQuantities(false, 'dicomRtDoseCodedRoundTrip');
 helper_assertImportedQuantities(exportDir, resultGUI);
 
+function test_rtDoseImportWithoutDoseComment
+% an RTDose without Dose Comment is named by its own Dose Type, not by the comment of the file before
+helper_skipOnOctave();
+testData = load('protons_testData.mat');
+resultGUI = struct('LET', 2 * rand(testData.ct.cubeDim), 'physicalDose', rand(testData.ct.cubeDim));
+h = matRad_DicomExporter(testData.ct, testData.cst, testData.pln, testData.stf, resultGUI);
+h.dicomDir = helper_temporaryFolder('dicomRtDoseWithoutComment');
+h.matRad_exportDicom();
+
+doseFile = dir(fullfile(h.dicomDir, 'RTDose_2_physicalDose.dcm'));
+doseFile = fullfile(doseFile.folder, doseFile.name);
+info = dicominfo(doseFile, 'UseDictionaryVR', true);
+doseCube = dicomread(doseFile);
+dicomwrite(doseCube, doseFile, rmfield(info, 'DoseComment'), 'CreateMode', 'copy');
+
+importer = matRad_DicomImporter(h.dicomDir);
+importer.matRad_importDicom();
+assertTrue(isfield(importer.resultGUI, 'LET'));
+assertTrue(isfield(importer.resultGUI, 'physicalDose'));
+assertFalse(isfield(importer.resultGUI, 'LET_1'));
+
 function test_extendDicomDictionaryFromReadOnlyDictionary
 % the dictionary of a Matlab installation may be read-only (e.g. on CI runners)
 helper_skipOnOctave();

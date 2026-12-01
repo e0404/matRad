@@ -52,6 +52,32 @@ numParticlesPerMU = 1e6; % test data machine
 assertElementsAlmostEqual(beamSeq.FinalCumulativeMetersetWeight, ...
                           sum(w(1:testData.stf(1).totalNumOfBixels)) * 1e6 / numParticlesPerMU, 'relative', 1e-5);
 
+function test_rtPlanReexportOfImportedPlan
+% a re-exported imported plan gets new identifiers, which the RTDoses reference, and is unapproved
+helper_skipOnOctave();
+cleanup = helper_setAllowDicomRtPlanExport(true); %#ok<NASGU>
+testData = load('protons_testData.mat');
+h = matRad_DicomExporter(testData.ct, testData.cst, testData.pln, testData.stf, testData.resultGUI);
+h.dicomDir = helper_temporaryFolder('dicomRTPlanImportedOriginal');
+h.rtPlanLabel = 'importedLabel';
+h.matRad_exportDicom();
+originalPlan = helper_readRtPlan(h);
+
+importer = matRad_DicomImporter(h.dicomDir);
+importer.matRad_importDicom();
+assertTrue(isfield(importer.pln.DicomInfo, 'Meta'));
+
+reexport = matRad_DicomExporter(importer.ct, importer.cst, importer.pln, importer.stf, importer.resultGUI);
+reexport.dicomDir = helper_temporaryFolder('dicomRTPlanImportedReexport');
+reexport.matRad_exportDicom();
+planInfo = helper_readRtPlan(reexport);
+
+assertFalse(strcmp(planInfo.SOPInstanceUID, originalPlan.SOPInstanceUID));
+assertEqual(planInfo.FrameOfReferenceUID, reexport.FrameOfReferenceUID);
+assertEqual(strtrim(planInfo.ApprovalStatus), 'UNAPPROVED');
+assertEqual(strtrim(planInfo.RTPlanLabel), 'importedLabel');
+helper_checkRtDoseReferences(reexport, planInfo);
+
 function test_rtPlanExportIonsOmitsZeroWeightSpots
 helper_skipOnOctave();
 cleanup = helper_setAllowDicomRtPlanExport(true); %#ok<NASGU>
@@ -311,6 +337,7 @@ for i = 1:numel(doseFiles)
     doseInfo = dicominfo(fullfile(doseFiles(i).folder, doseFiles(i).name), 'UseDictionaryVR', true);
     refPlan = doseInfo.ReferencedRTPlanSequence.Item_1;
     assertEqual(refPlan.ReferencedSOPClassUID, planInfo.SOPClassUID);
+    assertEqual(refPlan.ReferencedSOPInstanceUID, planInfo.SOPInstanceUID);
     assertEqual(double(refPlan.ReferencedFractionGroupSequence.Item_1.ReferencedFractionGroupNumber), 1);
     beamToken = regexp(doseFiles(i).name, '_beam(\d+)', 'tokens', 'once');
     if ~isempty(beamToken)

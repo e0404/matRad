@@ -82,6 +82,13 @@ assertTrue(isempty(lockNote));
 h.btn_export_Callback([], []);
 assertFalse(isempty(dir(fullfile(exportDir, 'RTPlan.dcm'))));
 
+% the RTDoses reference the exported plan
+planInfo = dicominfo(fullfile(exportDir, 'RTPlan.dcm'));
+doseFiles = dir(fullfile(exportDir, 'RTDose_*.dcm'));
+assertFalse(isempty(doseFiles));
+doseInfo = dicominfo(fullfile(doseFiles(1).folder, doseFiles(1).name));
+assertEqual(doseInfo.ReferencedRTPlanSequence.Item_1.ReferencedSOPInstanceUID, planInfo.SOPInstanceUID);
+
 function test_exportDicomWidgetRtDoseEncoding
 matRad_cfg = MatRad_Config.instance();
 if matRad_cfg.isOctave
@@ -123,7 +130,8 @@ function [isSelected, lockNote] = helper_rtPlanRow(h)
 tableData = get(h.handles.uitable_variables, 'Data');
 rowIx = find(strcmp(tableData(:, 2), h.rtPlanLabel));
 assertEqual(numel(rowIx), 1);
-assertEqual(rowIx, size(tableData, 1)); % the RTPlan is exported last
+doseRowIx = find(strcmp(tableData(:, 2), 'resultGUI'));
+assertTrue(rowIx < doseRowIx); % the RTPlan is exported before the RTDoses, which reference it
 isSelected = tableData{rowIx, 1};
 lockNote = get(h.handles.label_rtPlanLock, 'String');
 

@@ -37,8 +37,11 @@ Besides CT, RTStruct and RTDose, the exporter can write the plan itself as RTPla
 Photon plans are exported from the sequenced apertures (``resultGUI.apertureInfo``, step & shoot IMRT only).
 Proton, helium, carbon and oxygen plans are exported as pencil beam scanning ``IonBeamSequence`` from ``stf`` and ``resultGUI.w``:
 spots are grouped into energy layers (energy, spot size, range shifter) with descending energy, spots with zero weight are omitted, and the meterset is written as number of particles
-(``rtPlanIonDosimeterUnit = 'NP'``, the default) or as monitor units computed with the ``numParticlesPerMU`` of the stf (``'MU'``).
+(``rtPlanIonDosimeterUnit = 'NP'``, the default) or as monitor units (``'MU'``) computed with the ``numParticlesPerMU`` of the stf or, if not available (e.g. for imported plans), with the MU calibration of the machine (``machine.data(i).MUdata.numParticlesPerMU``).
 Particle plans use the RT Ion Plan SOP class, photon plans the RT Plan SOP class.
+``matRad_exportDicom`` writes the RTPlan before the RTDoses, which reference it. MATLAB assigns the SOP Instance UID of a file when writing it,
+so RTDoses exported before the RTPlan can not reference it, and the RTPlan does not reference the RTDoses.
+A re-exported imported plan keeps its label and name, but is otherwise identified as a new, unapproved plan.
 The exported RTPlans validate against the IODs of the DICOM standard (checked with `dicom-validator <https://github.com/pydicom/dicom-validator>`_).
 
 matRad's gantry and couch angles and its beam's eye view correspond to the IEC 61217 gantry and patient support angles

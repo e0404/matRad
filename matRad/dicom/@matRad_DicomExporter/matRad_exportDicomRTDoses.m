@@ -94,10 +94,9 @@ meta.FrameIncrementPointer = uint16([hex2dec('3004') hex2dec('000C')]);
 meta.GridFrameOffsetVector = transpose(ct.z - ct.z(1));
 
 %Referenced Plan
-%This does currently not work well due to how Matlab creates UIDs by
-%itself, we can not know the reference before it is written by the 
-%RTPlanExport, which itself needs the RTDose UIDs.
-%However, we need to set the ReferencedRTPlanSequence, because it is a
+%Matlab generates the UID of a file when writing it, so the plan can only be
+%referenced if it was exported before (as matRad_exportDicom does). Otherwise
+%a new UID is referenced, because the ReferencedRTPlanSequence is a
 %conditionally required field according to the DICOM standard
 try
     rtPlanUID = obj.rtPlanMeta.SOPInstanceUID;   

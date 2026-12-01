@@ -155,22 +155,40 @@ classdef matRad_DicomImporter < handle
                 case 'NP'
                     numParticles = double(meterset);
                 case 'MU'
-                    if ~matRad_DicomImporter.machineHasNumParticlesPerMU(machine)
-                        matRad_cfg.dispError('Conversion of MU to number of particles requires MUdata.numParticlesPerMU in the machine!');
-                    end
-                    muData = [machine.data.MUdata];
-                    machineEnergies = [machine.data.energy];
-                    if numel(machineEnergies) > 1
-                        numParticlesPerMU = interp1(machineEnergies, [muData.numParticlesPerMU], double(energy), 'linear');
-                    else
-                        numParticlesPerMU = muData.numParticlesPerMU;
-                    end
-                    if isnan(numParticlesPerMU)
-                        matRad_cfg.dispError('Energy %g MeV/u is outside the energy range of the machine, can not convert MU!', energy);
-                    end
-                    numParticles = double(meterset) * numParticlesPerMU;
+                    numParticles = double(meterset) * matRad_DicomImporter.getNumParticlesPerMU(energy, machine);
                 otherwise
                     matRad_cfg.dispError('Unknown primary dosimeter unit ''%s''!', dosimeterUnit);
+            end
+        end
+
+        function numParticlesPerMU = getNumParticlesPerMU(energy, machine)
+            % getNumParticlesPerMU returns the number of particles per MU of
+            % a machine at the given energy (linearly interpolated)
+            %
+            % call:
+            %   numParticlesPerMU = matRad_DicomImporter.getNumParticlesPerMU(energy, machine)
+            %
+            % input:
+            %   energy:     energy (MeV/u), scalar
+            %   machine:    matRad machine with MUdata.numParticlesPerMU in
+            %               all its base data entries
+            %
+            % output:
+            %   numParticlesPerMU:  number of particles per MU
+
+            matRad_cfg = MatRad_Config.instance();
+            if ~matRad_DicomImporter.machineHasNumParticlesPerMU(machine)
+                matRad_cfg.dispError('Conversion between MU and number of particles requires MUdata.numParticlesPerMU in the machine!');
+            end
+            muData = [machine.data.MUdata];
+            machineEnergies = [machine.data.energy];
+            if numel(machineEnergies) > 1
+                numParticlesPerMU = interp1(machineEnergies, [muData.numParticlesPerMU], double(energy), 'linear');
+            else
+                numParticlesPerMU = muData.numParticlesPerMU;
+            end
+            if isnan(numParticlesPerMU)
+                matRad_cfg.dispError('Energy %g MeV/u is outside the energy range of the machine, can not convert MU!', energy);
             end
         end
 

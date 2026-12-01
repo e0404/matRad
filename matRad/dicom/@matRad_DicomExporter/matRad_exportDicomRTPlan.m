@@ -92,7 +92,12 @@ meta.FractionGroupSequence.Item_1.NumberOfFractionsPlanned = obj.pln.numOfFracti
 meta.FractionGroupSequence.Item_1.NumberOfBeams = numOfBeams;
 meta.FractionGroupSequence.Item_1.NumberOfBrachyApplicationSetups = 0;
 
-% References to the RTDoses (they need to be exported before the plan)
+% References to RTDoses exported before the plan. matRad_exportDicom exports the plan first, since
+% RTDoses exported before can not reference the plan (Matlab assigns its SOP Instance UID on writing)
+if ~isempty(obj.rtDoseMetas)
+    matRad_cfg.dispWarning(['The RTDoses were exported before the RTPlan and do not reference it. ' ...
+                            'Export the RTPlan first (as matRad_exportDicom does) to reference it from the RTDoses.']);
+end
 refDoseSeq = struct();
 for i = 1:numel(obj.rtDoseMetas)
     currItemStr = sprintf('Item_%d', i);
@@ -131,23 +136,46 @@ end
 % write dicom file
 fileName = fullfile(obj.dicomDir, [obj.rtPlanFilePrefix '.dcm']);
 obj.rtPlanExportStatus = dicomwrite([], fileName, meta, 'CreateMode', 'copy');
+
+% Matlab generates the SOP Instance UID when writing, get the one of the written plan for the
+% references of the RTDoses
+writtenInfo = dicominfo(fileName);
+meta.SOPInstanceUID = writtenInfo.SOPInstanceUID;
+meta.MediaStorageSOPInstanceUID = writtenInfo.MediaStorageSOPInstanceUID;
 obj.rtPlanMeta = meta;
 
 end
 
 function meta = matRad_createRtPlanMeta(obj)
 % matRad_createRtPlanMeta creates the general (non beam specific) RTPlan
-% meta information, or reuses the one of an imported plan
+% meta information. For an imported plan, its other information (e.g.
+% plan label and name) is kept, but the plan is identified, dated and
+% unapproved like a new matRad plan, so that the exported RTDoses and the
+% other exported objects reference it consistently
+
+meta = matRad_createNewRtPlanMeta(obj);
 
 if isfield(obj.pln, 'DicomInfo') && isfield(obj.pln.DicomInfo, 'Meta')
-    % if from an imported plan then use the existing dicom info, but
+    importedMeta = obj.pln.DicomInfo.Meta;
     % remove all sequences that are written from the current plan
-    meta = obj.pln.DicomInfo.Meta;
     planSequences = {'BeamSequence', 'IonBeamSequence', 'FractionGroupSequence', 'PatientSetupSequence', ...
                      'ReferencedDoseSequence', 'ReferencedStructureSetSequence'};
-    meta = rmfield(meta, planSequences(isfield(meta, planSequences)));
-    return
+    importedMeta = rmfield(importedMeta, planSequences(isfield(importedMeta, planSequences)));
+
+    keepImported = {'RTPlanLabel', 'RTPlanName'};
+    keepImported = keepImported(isfield(importedMeta, keepImported));
+    newFields = setdiff(fieldnames(meta), keepImported);
+    for i = 1:numel(newFields)
+        importedMeta.(newFields{i}) = meta.(newFields{i});
+    end
+    meta = importedMeta;
 end
+
+end
+
+function meta = matRad_createNewRtPlanMeta(obj)
+% matRad_createNewRtPlanMeta creates the general RTPlan meta information
+% of a plan exported by matRad
 
 meta = struct();
 
@@ -157,12 +185,8 @@ meta.SOPClassUID             = obj.getRtPlanClassUID();
 meta.FrameOfReferenceUID     = obj.FrameOfReferenceUID;
 meta.PositionReferenceIndicator = '';
 
-% Identifiers for this object (the RTDose export might have created one already)
-if isstruct(obj.rtPlanMeta) && isfield(obj.rtPlanMeta, 'SOPInstanceUID')
-    meta.SOPInstanceUID = obj.rtPlanMeta.SOPInstanceUID;
-else
-    meta.SOPInstanceUID = dicomuid;
-end
+% Identifiers for this object (Matlab replaces the SOP Instance UID when writing)
+meta.SOPInstanceUID             = dicomuid;
 meta.MediaStorageSOPInstanceUID = meta.SOPInstanceUID;
 meta.SeriesInstanceUID          = dicomuid;
 meta.SeriesNumber               = 1;
@@ -515,6 +539,7 @@ end
 
 spots = zeros(beam.totalNumOfBixels, 8);
 ix = 0;
+usedDefaultMU = false;
 for iRay = 1:beam.numOfRays
     ray = beam.ray(iRay);
     for iBixel = 1:numel(ray.energy)
@@ -527,10 +552,10 @@ for iRay = 1:beam.numOfRays
         end
 
         numParticles = w(ix) * 1e6;
-        if strcmp(dosimeterUnit, 'MU') && isfield(ray, 'numParticlesPerMU') && numel(ray.numParticlesPerMU) >= iBixel
-            meterset = numParticles / ray.numParticlesPerMU(iBixel);
-        elseif strcmp(dosimeterUnit, 'MU')
-            meterset = numParticles / 1e6;
+        if strcmp(dosimeterUnit, 'MU')
+            [numParticlesPerMU, isDefault] = matRad_getNumParticlesPerMU(ray, iBixel, machine);
+            usedDefaultMU = usedDefaultMU || isDefault;
+            meterset = numParticles / numParticlesPerMU;
         else
             meterset = numParticles;
         end
@@ -541,6 +566,30 @@ for iRay = 1:beam.numOfRays
 end
 
 spots = spots(spots(:, 8) > 0, :);
+
+if usedDefaultMU
+    matRad_cfg = MatRad_Config.instance();
+    matRad_cfg.dispWarning(['Neither the stf nor the machine provide the number of particles per MU, ' ...
+                            'the MU are exported with 1e6 particles per MU!']);
+end
+
+end
+
+function [numParticlesPerMU, isDefault] = matRad_getNumParticlesPerMU(ray, iBixel, machine)
+% matRad_getNumParticlesPerMU returns the number of particles per MU of a
+% bixel: from the stf (set by the dose calculation), otherwise from the
+% MU calibration of the machine (e.g. for imported plans), otherwise the
+% default of 1e6
+
+isDefault = false;
+if isfield(ray, 'numParticlesPerMU') && numel(ray.numParticlesPerMU) >= iBixel
+    numParticlesPerMU = ray.numParticlesPerMU(iBixel);
+elseif matRad_DicomImporter.machineHasNumParticlesPerMU(machine)
+    numParticlesPerMU = matRad_DicomImporter.getNumParticlesPerMU(ray.energy(iBixel), machine);
+else
+    numParticlesPerMU = 1e6;
+    isDefault = true;
+end
 
 end
 

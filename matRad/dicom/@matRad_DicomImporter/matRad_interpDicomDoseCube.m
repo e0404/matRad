@@ -90,7 +90,8 @@ obj.importRTDose.dose.x = obj.ct.x;
 obj.importRTDose.dose.y = obj.ct.y;
 obj.importRTDose.dose.z = obj.ct.z;
 
-% write Dicom-Tags
+% write Dicom-Tags (anew for every file, optional tags must not be kept from the previous file)
+obj.importRTDose.dose.dicomInfo = struct();
 obj.importRTDose.dose.dicomInfo.PixelSpacing            = [target_resolution.x; ...
                                                 target_resolution.y];
 obj.importRTDose.dose.dicomInfo.ImagePositionPatient    = [min(obj.importRTDose.dose.x); min(obj.importRTDose.dose.y); min(obj.importRTDose.dose.z)];
