@@ -68,19 +68,7 @@ for i = 1 : numDoseFiles
         doseComment = dose.(itemName).dicomInfo.DoseComment;
     end
             
-    if strncmpi(doseTypeHelper,'PHYSICAL',6)
-        if any(strcmp(doseComment,{'physicalDose','LET'}))
-            doseTypeHelper = doseComment;
-        else
-            doseTypeHelper = 'physicalDose';
-        end
-    elseif strncmpi(doseTypeHelper,'EFFECTIVE',6)
-        if any(strcmp(doseComment,{'RBExDose','BED','alpha','beta','effect','RBE'}))
-            doseTypeHelper = doseComment;
-        else
-            doseTypeHelper = 'RBExDose';
-        end
-    end
+    doseTypeHelper = matRad_getResultNameFromDoseInfo(doseTypeHelper, doseComment);
     
     %If given as plan and not per fraction
     if strcmpi(doseSumHelper,'PLAN') || strcmpi(doseSumHelper,'BEAM')
@@ -93,7 +81,8 @@ for i = 1 : numDoseFiles
         
     if strncmpi(doseSumHelper,'BEAM',4)
         try
-            beamNumber = dose(itemName).dicomInfo.ReferencedRTPlanSequence.ReferencedFractionGroupSequence.ReferencedBeamSequence.ReferencedBeamNumber;
+            refFractionGroup = dose.(itemName).dicomInfo.ReferencedRTPlanSequence.Item_1.ReferencedFractionGroupSequence.Item_1;
+            beamNumber = refFractionGroup.ReferencedBeamSequence.Item_1.ReferencedBeamNumber;
         catch
             switch doseTypeHelper
                 case 'physicalDose'
@@ -142,4 +131,30 @@ for i = 1 : numDoseFiles
 end
 % save timeStamp
 obj.resultGUI.doseMetaInfo.timeStamp = datestr(clock);
+end
+
+function name = matRad_getResultNameFromDoseInfo(doseType, doseComment)
+% matRad's exporter starts the Dose Comment with the name of the resultGUI cube (followed by unit
+% and description). This identifies quantities exported with the legacy encoding as EFFECTIVE dose
+% (LET, RBE, ...) or with a coded dose type. Otherwise, the name follows from the Dose Type.
+
+knownQuantities = {'physicalDose', 'RBExDose', 'BED', 'LET', 'RBE', 'alpha', 'beta', 'effect', 'SqrtBetaDoseCube'};
+
+name = regexp(doseComment, '^[A-Za-z]\w*', 'match', 'once');
+name = regexprep(name, '_beam\d+$', '');
+if ~isempty(name) && any(cellfun(@(q) strncmp(name, q, numel(q)), knownQuantities))
+    return;
+end
+
+switch upper(strtrim(doseType))
+    case 'PHYSICAL'
+        name = 'physicalDose';
+    case 'EFFECTIVE'
+        name = 'RBExDose';
+    otherwise
+        matRad_cfg = MatRad_Config.instance();
+        matRad_cfg.dispWarning('Unknown quantity of RTDose with Dose Type ''%s'' and Dose Comment ''%s'', imported as ''unknownQuantity''!', ...
+                               doseType, doseComment);
+        name = 'unknownQuantity';
+end
 end

@@ -33,6 +33,10 @@ classdef MatRad_Config < handle
         % scenario model cannot be used
         strictSelection = false
 
+        % Unlock the DICOM RTPlan export (matRad_DicomExporter). Locked by
+        % default, since exported RTPlans MUST NOT be used clinically
+        allowDicomRtPlanExport = false
+
         % Disable GUI
         disableGUI = false
 
@@ -259,6 +263,8 @@ classdef MatRad_Config < handle
 
             obj.strictSelection = false;
 
+            obj.allowDicomRtPlanExport = false;
+
             obj.disableGUI = false;
 
             obj.defaults.samplingScenarios = 25;
@@ -453,6 +459,14 @@ classdef MatRad_Config < handle
                 obj.dispError('strictSelection must be a scalar logical value!');
             end
             obj.strictSelection = logical(isStrict);
+        end
+
+        function set.allowDicomRtPlanExport(obj, isAllowed)
+            % Property set method for allowDicomRtPlanExport, accepts scalar logicals and numbers
+            if ~isscalar(isAllowed) || ~(islogical(isAllowed) || isnumeric(isAllowed))
+                obj.dispError('allowDicomRtPlanExport must be a scalar logical value!');
+            end
+            obj.allowDicomRtPlanExport = logical(isAllowed);
         end
 
         function set.userfolders(obj, userfolders)
