@@ -85,14 +85,12 @@ meta.ImagePositionPatient = [ct.x(1); ct.y(1); ct.z(1)];
 meta.ImageOrientationPatient = [1;0;0;0;1;0];
 
 
-%No (Re)scaling
-meta.RescaleSlope = 1;
-meta.RescaleIntercept = 0;
-meta.RescaleType = 'US';
+% No rescale attributes, RTDose values are scaled with DoseGridScaling
 
-%RTDose is stored as multiframe image
-meta.ImagesInAcquisition = ct.cubeDim(3);
+% RTDose is stored as multiframe image, the frames are located by the
+% GridFrameOffsetVector (3004,000C) the FrameIncrementPointer points to
 meta.NumberOfFrames = ct.cubeDim(3);
+meta.FrameIncrementPointer = uint16([hex2dec('3004') hex2dec('000C')]);
 meta.GridFrameOffsetVector = transpose(ct.z - ct.z(1));
 
 %Referenced Plan
@@ -106,11 +104,11 @@ try
 catch
     obj.rtPlanMeta = struct();
     obj.rtPlanMeta.SOPInstanceUID = dicomuid;
-    obj.rtPlanMeta.SOPClassUID = obj.rtPlanClassUID;
+    obj.rtPlanMeta.SOPClassUID = obj.getRtPlanClassUID();
     rtPlanUID = obj.rtPlanMeta.SOPInstanceUID;
 end
-   
-meta.ReferencedRTPlanSequence.Item_1.ReferencedSOPClassUID = obj.rtPlanClassUID;
+
+meta.ReferencedRTPlanSequence.Item_1.ReferencedSOPClassUID = obj.getRtPlanClassUID();
 meta.ReferencedRTPlanSequence.Item_1.ReferencedSOPInstanceUID = rtPlanUID;
 
 doseFieldNames = cell(0);
@@ -124,32 +122,33 @@ end
 obj.rtDoseMetas = struct([]);
 obj.rtDoseExportStatus = struct([]);
 
+% The coded quantity attributes are not known to older dicom dictionaries
+if ~obj.rtDoseLegacyEncoding
+    dictionaryCleanup = matRad_DicomExporter.extendDicomDictionary(); %#ok<NASGU> restores the dictionary when done
+end
+
 for i = 1:numel(doseFieldNames)
-    doseName = doseFieldNames{i};    
-    doseUnits = 'GY';
-    
-    %Now check if we export physical or RBE weighted dose, they are known
-    %to dicom
-    if strncmp(doseName,'physicalDose',12) || strncmp(doseName,'LET',3)
-        doseType = 'PHYSICAL';
-    elseif strncmp(doseName,'RBExDose',8) || strncmp(doseName,'BED',3) || strncmp(doseName,'alpha',3) || strncmp(doseName,'beta',3) || strncmp(doseName,'effect',6) || strncmp(doseName,'RBE',3)
-        doseType = 'EFFECTIVE';
-        if strncmp(doseName,'RBE',3)
-            doseUnits = 'RELATIVE';
-        end
-    else
+    doseName = doseFieldNames{i};
+
+    quantity = matRad_getRtDoseQuantity(doseName);
+    if isempty(quantity)
         matRad_cfg.dispInfo('Dose Cube ''%s'' of unknown type for DICOM. Not exported!\n',doseName);
         continue;
     end
-    
-    %Now check if we export a single beam
-    if ~isempty(regexp(doseName,'_beam(\d+)','once'))
+
+    % Now check if we export a single beam. Both summation types require a
+    % reference to the fraction group (and beam) of the plan
+    refPlanSeq = meta.ReferencedRTPlanSequence;
+    refPlanSeq.Item_1.ReferencedFractionGroupSequence.Item_1.ReferencedFractionGroupNumber = 1;
+    beamToken = regexp(doseName, '_beam(\d+)', 'tokens', 'once');
+    if ~isempty(beamToken)
         %We export a single beam fraction
         deliveryType = 'BEAM_SESSION';
+        refPlanSeq.Item_1.ReferencedFractionGroupSequence.Item_1.ReferencedBeamSequence.Item_1.ReferencedBeamNumber = str2double(beamToken{1});
     else
         deliveryType = 'FRACTION';
     end
-    
+
     
     doseCube = zeros(ct.cubeDim(1),ct.cubeDim(2),1,ct.cubeDim(3));
     doseCube(:,:,1,:) = obj.resultGUI.(doseFieldNames{i});
@@ -166,10 +165,9 @@ for i = 1:numel(doseFieldNames)
     doseCube = uint16(doseCube ./ doseCubeFac);
          
     metaCube = meta;
-    metaCube.DoseType = doseType;
+    metaCube.ReferencedRTPlanSequence = refPlanSeq;
     metaCube.DoseSummationType = deliveryType;
-    metaCube.DoseComment = doseName;
-    metaCube.DoseUnits = doseUnits;
+    metaCube = matRad_setRtDoseQuantity(metaCube, quantity, doseName, obj.rtDoseLegacyEncoding);
        
     %ID of the RTDose
     metaCube.SeriesInstanceUID = dicomuid;    
@@ -186,7 +184,13 @@ for i = 1:numel(doseFieldNames)
     if matRad_cfg.isOctave
         dicomwrite(doseCube,fileName,metaCube);
     else
-        status = dicomwrite(doseCube,fileName,metaCube,'CreateMode','copy');%,'TransferSyntax',TransferSyntaxUID);
+        if obj.rtDoseLegacyEncoding
+            writeOptions = {};
+        else
+            % Explicit VR, so readers that do not know the coded attributes can still parse them
+            writeOptions = {'TransferSyntax', '1.2.840.10008.1.2.1'};
+        end
+        status = dicomwrite(doseCube,fileName,metaCube,'CreateMode','copy',writeOptions{:});
         if ~isempty(status)
             obj.rtDoseExportStatus = obj.addStruct2StructArray(obj.rtDoseExportStatus,status,i);
         end
@@ -207,8 +211,82 @@ for i = 1:numel(doseFieldNames)
     if matRad_cfg.logLevel > 2
         matRad_progress(i,numel(doseFieldNames));
     end
-    
-end
-               
 
+end
+
+end
+
+function quantity = matRad_getRtDoseQuantity(doseName)
+% Returns the DICOM description of a resultGUI cube from its name prefix (empty if unknown).
+% Dose quantities have a dose type, other quantities a code for the coded dose type
+% (DICOM CID 9587, or matRad's private coding scheme). Units are UCUM (CID 9586).
+
+% prefix, dose type, unit, unit meaning, type code value, coding scheme, type code meaning, description
+% (order matters, longer prefixes first)
+quantities = {
+              'physicalDose', 'PHYSICAL', 'Gy', 'Gray', '', '', '', 'physical dose'
+              'RBExDose', 'EFFECTIVE', 'Gy', 'Gray', '', '', '', 'RBE-weighted dose'
+              'BED', 'EFFECTIVE', 'Gy', 'Gray', '', '', '', 'biologically effective dose'
+              'LET', '', 'keV/um', 'Kiloelectronvolt/micrometer', 'D018499', 'MSH', 'Linear Energy Transfer', 'dose-averaged LET'
+              'RBE', '', '1', 'no units', 'D012062', 'MSH', 'Relative Biological Effectiveness', 'relative biological effectiveness'
+              'alphaDoseCube', '', '1', 'no units', 'alphaDose', '99MATRAD', 'LQ model alpha x dose', 'LQ model alpha x dose'
+              'alpha', '', '/Gy', 'per Gray', 'alpha', '99MATRAD', 'LQ model alpha', 'LQ model alpha'
+              'SqrtBetaDoseCube', '', '1', 'no units', 'sqrtBetaDose', '99MATRAD', 'LQ model sqrt(beta) x dose', 'LQ model sqrt(beta) x dose'
+              'beta', '', '/Gy2', 'per square Gray', 'beta', '99MATRAD', 'LQ model beta', 'LQ model beta'
+              'effect', '', '1', 'no units', 'effect', '99MATRAD', 'LQ model biological effect', 'LQ model biological effect'
+             };
+
+quantity = [];
+ix = find(cellfun(@(prefix) strncmp(doseName, prefix, numel(prefix)), quantities(:, 1)), 1);
+if isempty(ix)
+    return;
+end
+
+quantity = cell2struct(quantities(ix, :)', {'prefix', 'doseType', 'unit', 'unitMeaning', 'typeCode', 'typeScheme', 'typeMeaning', 'description'});
+end
+
+function meta = matRad_setRtDoseQuantity(meta, quantity, doseName, legacyEncoding)
+% Writes Dose Type, Dose Units and Dose Comment. The comment starts with the matRad name of the
+% cube (read by matRad's importer) followed by unit and description, e.g. 'LET [keV/um]: dose-averaged LET'
+
+comment = sprintf('%s [%s]: %s', doseName, quantity.unit, quantity.description);
+meta.DoseComment = comment(1:min(end, 64)); % LO
+
+isDose = ~isempty(quantity.doseType);
+
+if legacyEncoding
+    % Quantities other than dose are flagged as effective dose, the comment tells what they are
+    meta.DoseUnits = 'GY';
+    if isDose
+        meta.DoseType = quantity.doseType;
+    else
+        meta.DoseType = 'EFFECTIVE';
+    end
+    return;
+end
+
+meta.DoseUnitCodeSequence.Item_1 = matRad_codeItem(quantity.unit, 'UCUM', quantity.unitMeaning);
+if strcmp(quantity.unit, 'Gy')
+    meta.DoseUnits = 'GY';
+else
+    meta.DoseUnits = 'CODED';
+end
+
+if isDose
+    meta.DoseType = quantity.doseType;
+else
+    meta.DoseType = 'CODED';
+    meta.RTDoseInterpretedTypeCodeSequence.Item_1 = matRad_codeItem(quantity.typeCode, quantity.typeScheme, quantity.typeMeaning);
+    meta.RTDoseIntentCodeSequence.Item_1 = matRad_codeItem('131404', 'DCM', 'For evaluation');
+end
+
+if strcmp(quantity.typeScheme, '99MATRAD')
+    meta.CodingSchemeIdentificationSequence.Item_1 = struct('CodingSchemeDesignator', '99MATRAD', ...
+                                                            'CodingSchemeName', 'matRad local codes', ...
+                                                            'CodingSchemeResponsibleOrganization', 'matRad development team');
+end
+end
+
+function item = matRad_codeItem(value, scheme, meaning)
+item = struct('CodeValue', value, 'CodingSchemeDesignator', scheme, 'CodeMeaning', meaning);
 end

@@ -28,6 +28,9 @@ The class also provides logging functionality enabling control over output via l
 If an explicitly requested dose engine, stf generator, sequencer, biological model or scenario model cannot be used (because its name is unknown or because it is not available for the radiation mode, machine or installation), matRad warns with the reason and falls back to the default.
 Setting ``matRad_cfg.strictSelection = true`` turns this warning into an error, so that no other engine or model than the requested one is used silently.
 
+The DICOM RTPlan export (see :ref:`dicom`) is locked by default, since exported RTPlans must not be used clinically.
+It can be unlocked for the session with ``matRad_cfg.allowDicomRtPlanExport = true``.
+
 ----
 
 .. autoclass:: matRad.MatRad_Config

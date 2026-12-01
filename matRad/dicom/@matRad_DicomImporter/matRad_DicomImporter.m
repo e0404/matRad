@@ -127,8 +127,61 @@ classdef matRad_DicomImporter < handle
         obj = matRad_dummyCst(obj)
 
         % matRad_saveImport(obj);
-        
+
+    end
+
+    methods (Static)
+
+        function numParticles = convertIonMetersetToParticles(meterset, energy, dosimeterUnit, machine)
+            % convertIonMetersetToParticles converts the meterset weights of
+            % an ion control point to numbers of particles
+            %
+            % call:
+            %   numParticles = matRad_DicomImporter.convertIonMetersetToParticles(meterset, energy, dosimeterUnit, machine)
+            %
+            % input:
+            %   meterset:       meterset weights in the primary dosimeter unit
+            %   energy:         nominal beam energy of the control point
+            %   dosimeterUnit:  'NP' (number of particles) or 'MU'
+            %   machine:        matRad machine, needs MUdata.numParticlesPerMU
+            %                   in all its base data entries for 'MU'
+            %
+            % output:
+            %   numParticles:   number of particles per spot
+
+            matRad_cfg = MatRad_Config.instance();
+
+            switch upper(dosimeterUnit)
+                case 'NP'
+                    numParticles = double(meterset);
+                case 'MU'
+                    if ~matRad_DicomImporter.machineHasNumParticlesPerMU(machine)
+                        matRad_cfg.dispError('Conversion of MU to number of particles requires MUdata.numParticlesPerMU in the machine!');
+                    end
+                    muData = [machine.data.MUdata];
+                    machineEnergies = [machine.data.energy];
+                    if numel(machineEnergies) > 1
+                        numParticlesPerMU = interp1(machineEnergies, [muData.numParticlesPerMU], double(energy), 'linear');
+                    else
+                        numParticlesPerMU = muData.numParticlesPerMU;
+                    end
+                    if isnan(numParticlesPerMU)
+                        matRad_cfg.dispError('Energy %g MeV/u is outside the energy range of the machine, can not convert MU!', energy);
+                    end
+                    numParticles = double(meterset) * numParticlesPerMU;
+                otherwise
+                    matRad_cfg.dispError('Unknown primary dosimeter unit ''%s''!', dosimeterUnit);
+            end
+        end
+
+        function hasData = machineHasNumParticlesPerMU(machine)
+            % machineHasNumParticlesPerMU checks if all base data entries
+            % of a machine provide MUdata.numParticlesPerMU
+            hasData = isstruct(machine) && isfield(machine, 'data') && isfield(machine.data, 'MUdata') && ...
+                      all(arrayfun(@(d) isstruct(d.MUdata) && isfield(d.MUdata, 'numParticlesPerMU') && ...
+                                   ~isempty(d.MUdata.numParticlesPerMU), machine.data));
+        end
+
     end
 
 end
-

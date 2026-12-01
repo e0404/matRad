@@ -71,13 +71,19 @@ classdef matRad_DicomExporter < handle
         rtDoseNames
         rtDoseMetas
         rtDoseExportStatus
-        
+        % Encoding of cubes that are not a dose in Gy (LET, RBE, LQ model quantities).
+        % true (default): legacy encoding as EFFECTIVE dose in GY, the actual quantity and unit are
+        % given in the Dose Comment. false: coded encoding (Dose Units / Dose Type CODED with code
+        % sequences), which is a recent addition to the standard and not yet widely supported
+        rtDoseLegacyEncoding = true;
+
         %RTPlan
         rtPlanFilePrefix = 'RTPlan'
         rtPlanMeta
         rtPlanExportStatus
         rtPlanLabel = 'matRadPlan';
-        rtPlanName = 'matRadPlan'        
+        rtPlanName = 'matRadPlan'
+        rtPlanIonDosimeterUnit = 'NP' % Primary dosimeter unit of particle plans: 'NP' (number of particles) or 'MU'
 
         % some dictionaries
         externalContourDict = {'EXTERNAL','BODY','PATIENT'}; %Names to identify external contours
@@ -85,12 +91,15 @@ classdef matRad_DicomExporter < handle
         targetCtvDict = {'CTV'};
         targetGtvDict = {'GTV','TUMOR'};
         
-        % enable RTPlan Export
+        % include the RTPlan in matRad_exportDicom. Defaults to
+        % MatRad_Config.allowDicomRtPlanExport, which needs to be true
+        % for the RTPlan export to work at all
         enableRtPlanExport = false;
     end
 
     properties (Constant)
         rtPlanClassUID = '1.2.840.10008.5.1.4.1.1.481.5';
+        rtIonPlanClassUID = '1.2.840.10008.5.1.4.1.1.481.8'
         rtStructClassUID = '1.2.840.10008.5.1.4.1.1.481.3';
         rtDoseClassUID = '1.2.840.10008.5.1.4.1.1.481.2';
         ctClassUID = '1.2.840.10008.5.1.4.1.1.2';
@@ -153,10 +162,12 @@ classdef matRad_DicomExporter < handle
                     obj.stf = stf;
                 end
                 if exist('resultGUI','var')
-                    obj.pln = resultGUI;
+                    obj.resultGUI = resultGUI;
                 end
             end
-            
+
+            obj.enableRtPlanExport = matRad_cfg.allowDicomRtPlanExport;
+
             obj = obj.generateDefaultDicomData();
         end
         
@@ -199,10 +210,59 @@ classdef matRad_DicomExporter < handle
         obj = matRad_exportDicomRTDoses(obj)
         
         obj = matRad_exportDicomRTPlan(obj)
-        
+
+        function classUID = getRtPlanClassUID(obj)
+            % getRtPlanClassUID SOP class UID of the RTPlan: RT Ion Plan
+            % for particle plans, RT Plan otherwise
+            if isstruct(obj.pln) && isfield(obj.pln, 'radiationMode') && ...
+                    any(strcmp(obj.pln.radiationMode, {'protons', 'helium', 'carbon', 'oxygen'}))
+                classUID = obj.rtIonPlanClassUID;
+            else
+                classUID = obj.rtPlanClassUID;
+            end
+        end
+
     end
     
     methods (Static)
+        function cleanupObj = extendDicomDictionary()
+            % extendDicomDictionary Temporarily adds the coded RT Dose attributes to the dicom dictionary
+            %   Older dicom dictionaries (e.g. Matlab R2022b) do not know the coded Dose Units / Dose
+            %   Type sequences, so they can neither be written nor read. If they are missing, a copy
+            %   of the current dictionary extended by them is activated. The previous dictionary is
+            %   restored when the returned object is deleted (it is empty if nothing was changed).
+            %
+            % call
+            %   cleanupObj = matRad_DicomExporter.extendDicomDictionary()
+
+            entries = {'(3004,0020)', 'SQ', 'DoseUnitCodeSequence'
+                       '(3004,0021)', 'SQ', 'RTDoseInterpretedTypeCodeSequence'
+                       '(3004,0022)', 'SQ', 'RTDoseInterpretedTypeCodeModifierSequence'
+                       '(3004,0024)', 'SQ', 'RTDoseIntentCodeSequence'};
+
+            isKnown = cellfun(@(tag) ~isempty(dicomlookup(tag(2:5), tag(7:10))), entries(:, 1));
+            entries = entries(~isKnown, :);
+
+            cleanupObj = [];
+            if isempty(entries)
+                return;
+            end
+
+            previousDictionary = dicomdict('get');
+            extendedDictionary = [tempname '.txt'];
+            copyfile(previousDictionary, extendedDictionary, 'f');
+
+            fid = fopen(extendedDictionary, 'a');
+            fprintf(fid, '\n');
+            for i = 1:size(entries, 1)
+                fprintf(fid, '%s\t%s\t%s\t1\n', entries{i, :});
+            end
+            fclose(fid);
+
+            dicomdict('set', extendedDictionary);
+            cleanupObj = onCleanup(@() matRad_DicomExporter.restoreDicomDictionary(previousDictionary, extendedDictionary));
+        end
+
         function sarray = addStruct2StructArray(sarray,s,i)
             %addStruct2StructArray Helper function to assign structs
             %   When assigning structs to a struct array, there is usually
@@ -296,10 +356,17 @@ classdef matRad_DicomExporter < handle
             if strcmp(env,'OCTAVE')
                 name = strjoin(struct2cell(name));
             end
-            
+
         end
     end
-    
+
+    methods (Static, Access = private)
+        function restoreDicomDictionary(previousDictionary, extendedDictionary)
+            % Restores the dicom dictionary replaced by extendDicomDictionary
+            dicomdict('set', previousDictionary);
+            delete(extendedDictionary);
+        end
+    end
+
     
 end
-

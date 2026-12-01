@@ -48,9 +48,10 @@ if ~isempty(obj.pln) && ~isempty(obj.resultGUI)
     if obj.enableRtPlanExport
         obj = matRad_exportDicomRTPlan(obj);
     else
-        matRad_cfg.dispWarning('pln and resultGUI objects provided, but exporting of RTPlan is disabled by default. Enable it with setting the property enableRtPlanExport to ''true'' before calling the export.');
+        matRad_cfg.dispWarning(['pln and resultGUI objects provided, but exporting of RTPlan is disabled. It is locked by default and can be ' ...
+                                'unlocked with MatRad_Config.instance().allowDicomRtPlanExport = true (exported RTPlans MUST NOT be used ' ...
+                                'clinically!), or enabled for this exporter with the property enableRtPlanExport.']);
     end
 end
 
 end
-
