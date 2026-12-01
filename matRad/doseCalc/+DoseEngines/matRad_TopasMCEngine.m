@@ -3,6 +3,22 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
     %   Implementation of the TOPAS interface for Monte Carlo dose
     %   calculation
     %
+    %   Physics settings (configurable through pln.propDoseCalc):
+    %
+    %   - emRangeMin (default 100, in eV), emRangeMax (default 9500, in
+    %     MeV) and emBinsPerDecade (default 20) set the energy range and
+    %     binning of the electromagnetic dE/dx and range tables and are
+    %     written as Ph/Default/EMRangeMin, Ph/Default/EMRangeMax and
+    %     Ph/Default/EMBinsPerDecade. The energies are total kinetic
+    %     energies, not energies per nucleon. TOPAS builds the tables only
+    %     up to 500 MeV by default, which is too low for helium above
+    %     125 MeV/u. Set a property to [] to omit the parameter and keep
+    %     the TOPAS default::
+    %
+    %       pln.propDoseCalc.engine = 'TOPAS';
+    %       pln.propDoseCalc.emRangeMax = 12000; % MeV
+    %       pln.propDoseCalc.emBinsPerDecade = []; % TOPAS default
+    %
     % References
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
