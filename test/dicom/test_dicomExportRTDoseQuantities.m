@@ -70,6 +70,23 @@ helper_skipOnOctave();
 [exportDir, resultGUI] = helper_exportQuantities(false, 'dicomRtDoseCodedRoundTrip');
 helper_assertImportedQuantities(exportDir, resultGUI);
 
+function test_extendDicomDictionaryFromReadOnlyDictionary
+% the dictionary of a Matlab installation may be read-only (e.g. on CI runners)
+helper_skipOnOctave();
+dictionaryBefore = dicomdict('get');
+restoreDictionary = onCleanup(@() dicomdict('set', dictionaryBefore));
+
+readOnlyDictionary = fullfile(helper_temporaryFolder('dicomReadOnlyDictionary'), 'dicom-dict.txt');
+copyfile(dictionaryBefore, readOnlyDictionary, 'f');
+fileattrib(readOnlyDictionary, '-w');
+makeWritable = onCleanup(@() fileattrib(readOnlyDictionary, '+w'));
+dicomdict('set', readOnlyDictionary);
+
+dictionaryCleanup = matRad_DicomExporter.extendDicomDictionary(); %#ok<NASGU>
+assertEqual(dicomlookup('3004', '0024'), 'RTDoseIntentCodeSequence');
+clear dictionaryCleanup;
+assertEqual(dicomdict('get'), readOnlyDictionary);
+
 % Helper functions
 function helper_skipOnOctave()
 matRad_cfg = MatRad_Config.instance();

@@ -250,9 +250,15 @@ classdef matRad_DicomExporter < handle
 
             previousDictionary = dicomdict('get');
             extendedDictionary = [tempname '.txt'];
-            copyfile(previousDictionary, extendedDictionary, 'f');
 
-            fid = fopen(extendedDictionary, 'a');
+            % Write a new file instead of copying, a copy would keep the (read-only) permissions of
+            % the dictionary in the Matlab installation
+            fid = fopen(extendedDictionary, 'w');
+            if fid < 0
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('Could not create the extended dicom dictionary ''%s''!', extendedDictionary);
+            end
+            fwrite(fid, fileread(previousDictionary), 'char');
             fprintf(fid, '\n');
             for i = 1:size(entries, 1)
                 fprintf(fid, '%s\t%s\t%s\t1\n', entries{i, :});
