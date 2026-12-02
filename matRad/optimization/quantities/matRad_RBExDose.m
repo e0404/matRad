@@ -22,6 +22,7 @@ classdef matRad_RBExDose < matRad_DistributionQuantity
     properties (Constant)
         quantityName = 'RBExDose'
         requiredSubquantities = {'effect'}
+        fractionExponent = 1  % dose
     end
 
     methods

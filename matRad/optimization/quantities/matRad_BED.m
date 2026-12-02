@@ -17,6 +17,7 @@ classdef matRad_BED < matRad_DistributionQuantity
     properties (Constant)
         quantityName = 'BED'
         requiredSubquantities = {'effect'}
+        fractionExponent = 1  % BED per fraction, the BED of the fractions add up
     end
 
     methods

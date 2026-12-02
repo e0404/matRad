@@ -18,6 +18,7 @@ classdef matRad_SqrtBetaDose < matRad_DijQuantity
     properties (Constant)
         quantityName = 'sqrtBetaDose'
         requiredSubquantities = {}
+        fractionExponent = 0.5  % total effect = alphaDose + sqrtBetaDose^2 stays consistent
         dijField = 'mSqrtBetaDose'
     end
 

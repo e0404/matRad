@@ -3,10 +3,8 @@ classdef matRad_LETd < matRad_DistributionQuantity
     % voxels with physicalDose > 0, exactly 0 elsewhere. Requires dij.mLETDose.
     %
     % In contrast to dose-like quantities, the dose-averaged LET does not
-    % depend on the number of fractions, so its prescription must not be scaled
-    % by the number of fractions. Note that matRad_fractionateCstFunctions
-    % currently divides the dose parameters of all quantities by
-    % pln.numOfFractions.
+    % depend on the number of fractions (fractionExponent = 0): the parameter
+    % of an objective / constraint with quantity = 'LETd' is used as it is.
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -24,6 +22,7 @@ classdef matRad_LETd < matRad_DistributionQuantity
     properties (Constant)
         quantityName = 'LETd'
         requiredSubquantities = {'LETxDose', 'physicalDose'}
+        fractionExponent = 0  % intensive, independent of the number of fractions
     end
 
     methods

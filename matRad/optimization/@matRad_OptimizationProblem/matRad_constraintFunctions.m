@@ -74,9 +74,6 @@ for  i = 1:size(cst,1)
             quantityName = optiProb.BP.getEvaluatedQuantityName(constraint);
             dQ = d.(quantityName);
 
-            % rescale dose parameters to the optimization quantity if required
-            constraint = optiProb.BP.getQuantity(quantityName).setBiologicalDosePrescriptions(constraint,cst{i,5}.alphaX,cst{i,5}.betaX);
-            
             % retrieve the robustness type
             robustness = constraint.robustness;
             

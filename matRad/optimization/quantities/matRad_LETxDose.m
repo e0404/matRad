@@ -18,6 +18,7 @@ classdef matRad_LETxDose < matRad_DijQuantity
     properties (Constant)
         quantityName = 'LETxDose'
         requiredSubquantities = {}
+        fractionExponent = 1  % extensive, like the dose
         dijField = 'mLETDose'
     end
 end

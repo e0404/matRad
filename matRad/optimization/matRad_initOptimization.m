@@ -15,7 +15,10 @@ function [dij, cst, pln, wInit, optiProb] = matRad_initOptimization(dij, cst, pl
 %
 % output:
 %   dij:        dij prepared for optimization
-%   cst:        cst on the dose grid with fractionated objectives
+%   cst:        internal copy of the cst on the dose grid. Its objectives
+%               and constraints carry their resolved quantity and their
+%               final parameters for a single fraction, see
+%               matRad_BackProjection.prepareCst
 %   pln:        pln with validated bioModel, multScen and propOpt
 %   wInit:      initial weights
 %   optiProb:   matRad_OptimizationProblem
@@ -44,8 +47,17 @@ end
 % consider VOI priorities
 cst = matRad_setOverlapPriorities(cst);
 
-% check & adjust objectives and constraints internally for fractionation
-cst = matRad_fractionateCstFunctions(cst, pln.numOfFractions);
+pln.bioModel = matRad_getFieldOrDefault(pln, 'bioModel', 'none');
+if ~isa(pln.bioModel, 'matRad_BiologicalModel')
+    pln.bioModel = matRad_BiologicalModel.validate(pln.bioModel, pln.radiationMode);
+end
+
+% check objectives and constraints and resolve their quantity and
+% prescription for a single fraction on the internal copy of the cst
+[pln, defaultQuantity] = matRad_getDefaultQuantity(pln);
+backProjection = matRad_BackProjection();
+backProjection.defaultQuantity = defaultQuantity;
+[cst, prescriptions] = backProjection.prepareCst(cst, pln.numOfFractions);
 
 % resizing cst to dose cube resolution
 cst = matRad_resizeCstToGrid(cst, dij.ctGrid.x,  dij.ctGrid.y,  dij.ctGrid.z, ...
@@ -65,19 +77,11 @@ if ~isa(pln.multScen, 'matRad_ScenarioModel')
     pln.multScen = matRad_ScenarioModel.create(pln.multScen, struct('numOfCtScen', totNumCtScen));
 end
 
-pln.bioModel = matRad_getFieldOrDefault(pln, 'bioModel', 'none');
-if ~isa(pln.bioModel, 'matRad_BiologicalModel')
-    pln.bioModel = matRad_BiologicalModel.validate(pln.bioModel, pln.radiationMode);
-end
-
 % CT scenarios used for optimization and the nominal scenario of the first
 % of them with dose influence, used for the weight initialization
 [scen4D, ixInitScen] = matRad_getCtScenarios(dij, pln);
 
 % Instantiate the quantities found in the cst and prepare the dij for them
-[pln, defaultQuantity] = matRad_getDefaultQuantity(pln);
-backProjection = matRad_BackProjection();
-backProjection.defaultQuantity = defaultQuantity;
 backProjection.instantiateQuantities(cst);
 dij = backProjection.prepareDij(dij, cst, pln);
 
@@ -86,7 +90,7 @@ matRad_cfg.dispInfo('Estimating initial weights... ');
 if nargin >= 4 && ~isempty(wInit)
     matRad_cfg.dispInfo('chosen provided wInit!\n');
 else
-    wInit = matRad_initWeights(dij, cst, backProjection, ixInitScen);
+    wInit = matRad_initWeights(dij, cst, prescriptions, backProjection, ixInitScen);
 end
 
 if any(~isfinite(wInit))
@@ -298,12 +302,14 @@ optiProb.maximumW(isFMOBixel) = Inf;
 
 end
 
-function wInit = matRad_initWeights(dij, cst, backProjection, ixInitScen)
-% uniform initial weights scaled to the maximum target prescription
+function wInit = matRad_initWeights(dij, cst, prescriptions, backProjection, ixInitScen)
+% uniform initial weights scaled to the maximum target prescription.
+% prescriptions describes the prepared dose functions in cst, see
+% matRad_BackProjection.prepareCst
 
 matRad_cfg = MatRad_Config.instance();
 
-[doseTarget, targetVoxels, ixTarget, quantityInit] = matRad_getMaxTargetPrescription(cst, backProjection);
+[doseTarget, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions);
 
 wOnes = ones(dij.totalNumOfBixels, 1);
 
@@ -323,7 +329,7 @@ switch quantityInit
         matRad_cfg.dispInfo('chosen uniform weight of %f!\n', bixelWeight);
 
     case {'effect', 'RBExDose', 'BED'}
-        matRad_checkBiologicalPrescriptions(cst);
+        matRad_checkBiologicalPrescriptions(cst, prescriptions);
 
         aTmp = backProjection.getQuantity('alphaDose').computeQuantity(dij, wOnes, ixInitScen);
         bTmp = backProjection.getQuantity('sqrtBetaDose').computeQuantity(dij, wOnes, ixInitScen);
@@ -334,7 +340,10 @@ switch quantityInit
 
         switch quantityInit
             case 'effect'
-                effectTarget = alphaX * doseTarget + betaX * doseTarget^2;
+                effectTarget = doseTarget; % literal effect prescription
+                if isDose
+                    effectTarget = alphaX * doseTarget + betaX * doseTarget^2;
+                end
                 p = sum(aTarget) / sum(bTarget.^2);
                 q = -(effectTarget * numel(targetVoxels)) / sum(bTarget.^2);
                 wInit = -(p / 2) + sqrt((p^2) / 4 - q) * wOnes;
@@ -349,7 +358,10 @@ switch quantityInit
 
             case 'BED'
                 meanBED = mean((aTarget + bTarget.^2) ./ alphaX);
-                bedTarget = doseTarget .* (1 + doseTarget ./ (alphaX ./ betaX));
+                bedTarget = doseTarget; % literal BED prescription
+                if isDose
+                    bedTarget = doseTarget .* (1 + doseTarget ./ (alphaX ./ betaX));
+                end
                 wInit = wOnes * (bedTarget / meanBED);
         end
 
@@ -363,68 +375,78 @@ end
 
 end
 
-function [doseTarget, targetVoxels, ixTarget, quantityInit] = matRad_getMaxTargetPrescription(cst, backProjection)
-% maximum finite target prescription of the quantities that drive the
-% weight initialization
+function [target, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions)
+% maximum finite target prescription per fraction of the quantities that
+% drive the weight initialization. Objectives / constraints without explicit
+% quantity contribute their dose prescription (isDose = true, the weight
+% initialization converts it to quantityInit), the ones with an explicit
+% quantity the value of that quantity (isDose = false).
 
 % quantities whose prescriptions are used for the weight scaling
 initQuantities = {'physicalDose', 'constantRBExDose', 'RBExDose', 'effect', 'BED'};
 
-targetVoxels = [];
-doseTargets = [];
-ixTargets = [];
-quantities = {};
+isTarget = cellfun(@(voiType) isequal(voiType, 'TARGET'), cst(:, 3)) & ~cellfun(@isempty, cst(:, 6));
+targetVoxels = cellfun(@(voxels) voxels{1}, cst(isTarget, 4), 'UniformOutput', false);
+targetVoxels = vertcat(targetVoxels{:});
 
-for i = 1:size(cst, 1)
-    if ~isequal(cst{i, 3}, 'TARGET') || isempty(cst{i, 6})
+targets = [];
+ixPrescriptions = [];
+
+for k = 1:numel(prescriptions)
+    prescription = prescriptions(k);
+    if ~isTarget(prescription.cstIndex) || ~any(strcmp(prescription.quantity, initQuantities))
         continue
     end
-    targetVoxels = [targetVoxels; cst{i, 4}{1}]; %#ok<AGROW>
-
-    for j = 1:numel(cst{i, 6})
-        optiFunc = cst{i, 6}{j};
-        if ~isa(optiFunc, 'matRad_DoseOptimizationFunction')
-            continue % e.g. a fluence objective, which prescribes no dose
-        end
-        quantityName = backProjection.getQuantityName(optiFunc);
-        if ~any(strcmp(quantityName, initQuantities))
-            continue
-        end
-        dParams = optiFunc.getDoseParameters();
-        dParams = dParams(isfinite(dParams));
-        doseTargets = [doseTargets dParams]; %#ok<AGROW>
-        ixTargets = [ixTargets i * ones(1, numel(dParams))]; %#ok<AGROW>
-        quantities = [quantities repmat({quantityName}, 1, numel(dParams))]; %#ok<AGROW>
+    if prescription.isAutomatic
+        values = prescription.dosePerFraction;
+    else
+        values = prescription.values;
     end
+    values = values(isfinite(values));
+    targets = [targets values]; %#ok<AGROW>
+    ixPrescriptions = [ixPrescriptions k * ones(1, numel(values))]; %#ok<AGROW>
 end
 
-if isempty(doseTargets)
-    doseTarget = [];
+if isempty(targets)
+    target = [];
     ixTarget = [];
     quantityInit = '';
+    isDose = false;
     return
 end
 
-[doseTarget, ix] = max(doseTargets);
-ixTarget = ixTargets(ix);
-quantityInit = quantities{ix};
+[target, ix] = max(targets);
+prescription = prescriptions(ixPrescriptions(ix));
+ixTarget = prescription.cstIndex;
+quantityInit = prescription.quantity;
+isDose = prescription.isAutomatic;
 
 end
 
-function matRad_checkBiologicalPrescriptions(cst)
-% target prescriptions need to be within the valid domain of the base data
+function matRad_checkBiologicalPrescriptions(cst, prescriptions)
+% target dose prescriptions need to be within the valid domain of the base
+% data. Checks the dose per fraction of the objectives / constraints without
+% explicit quantity and of the ones on a dose quantity.
 
 matRad_cfg = MatRad_Config.instance();
 
-for i = 1:size(cst, 1)
-    if ~isequal(cst{i, 3}, 'TARGET')
+doseQuantities = {'physicalDose', 'constantRBExDose', 'RBExDose'};
+
+for k = 1:numel(prescriptions)
+    prescription = prescriptions(k);
+    if ~isequal(cst{prescription.cstIndex, 3}, 'TARGET')
         continue
     end
-    for j = 1:numel(cst{i, 6})
-        if isa(cst{i, 6}{j}, 'matRad_DoseOptimizationFunction') && any(cst{i, 6}{j}.getDoseParameters() > 5)
-            matRad_cfg.dispError(['Reference dose > 5 Gy[RBE] for target. Biological optimization outside the ' ...
-                                  'valid domain of the base data. Reduce dose prescription or use more fractions.\n']);
-        end
+    if prescription.isAutomatic
+        doses = prescription.dosePerFraction;
+    elseif any(strcmp(prescription.quantity, doseQuantities))
+        doses = prescription.values;
+    else
+        doses = [];
+    end
+    if any(doses > 5)
+        matRad_cfg.dispError(['Reference dose > 5 Gy[RBE] for target. Biological optimization outside the ' ...
+                              'valid domain of the base data. Reduce dose prescription or use more fractions.\n']);
     end
 end
 

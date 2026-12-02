@@ -66,8 +66,12 @@ end
 % adjust overlap priorities
 cst = matRad_setOverlapPriorities(cst);
 
-% check & adjust objectives and constraints internally for fractionation
-cst = matRad_fractionateCstFunctions(cst, pln.numOfFractions);
+% Use physical dose for objectives / constraints without explicit quantity.
+% Check objectives and constraints and resolve their quantity and
+% prescription for a single fraction on the internal copy of the cst
+backProjection = matRad_BackProjection();
+backProjection.defaultQuantity = 'physicalDose';
+cst = backProjection.prepareCst(cst, pln.numOfFractions);
 
 % resizing cst to dose cube resolution
 cst = matRad_resizeCstToGrid(cst, dij.ctGrid.x, dij.ctGrid.y, dij.ctGrid.z, ...
@@ -120,9 +124,7 @@ if preconditioner
     matRad_cfg.dispInfo('DAO: Jacobi preconditioner active, dij scale factor %.4g\n', dij.scaleFactor);
 end
 
-% Use physical dose for objectives / constraints without explicit quantity
-backProjection = matRad_BackProjection();
-backProjection.defaultQuantity = 'physicalDose';
+% Instantiate the quantities found in the cst and prepare the dij for them
 backProjection.instantiateQuantities(cst);
 dij = backProjection.prepareDij(dij, cst);
 

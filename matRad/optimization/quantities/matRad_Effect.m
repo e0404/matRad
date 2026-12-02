@@ -17,6 +17,7 @@ classdef matRad_Effect < matRad_DistributionQuantity
     properties (Constant)
         quantityName = 'effect'
         requiredSubquantities = {'alphaDose', 'sqrtBetaDose'}
+        fractionExponent = 1  % effect per fraction, the effects of the fractions add up
     end
 
     methods

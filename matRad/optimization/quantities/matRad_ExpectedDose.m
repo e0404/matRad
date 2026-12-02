@@ -20,6 +20,7 @@ classdef matRad_ExpectedDose < matRad_DijQuantity
     properties (Constant)
         quantityName = 'expectedDose'
         requiredSubquantities = {}
+        fractionExponent = 1  % dose
         dijField = 'physicalDoseExp'
     end
 

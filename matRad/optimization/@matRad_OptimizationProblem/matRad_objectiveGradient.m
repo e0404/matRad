@@ -97,9 +97,6 @@ for  i = 1:size(cst,1)
                     fGrad.(quantityName) = optiProb.BP.getEmptyGradient(dij,quantityName);
                 end
 
-                % rescale dose parameters to the optimization quantity if required
-                objective = optiProb.BP.getQuantity(quantityName).setBiologicalDosePrescriptions(objective,cst{i,5}.alphaX,cst{i,5}.betaX);
-
                 switch robustness
                     case 'none' % if conventional opt: just sum objectiveectives of nominal dose
                         for s = useNominalCtScen

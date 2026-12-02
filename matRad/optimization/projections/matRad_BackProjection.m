@@ -2,6 +2,17 @@ classdef matRad_BackProjection < handle
 % matRad_BackProjection manages the optimization quantities found in the
 % cst and the scenarios used during optimization
 %
+% prepareCst resolves the quantity and the prescription of every dose
+% objective / constraint once, before the optimization:
+%   - without quantity (automatic) the dose parameters are a dose
+%     prescription for the whole treatment. They are divided by the number of
+%     fractions and then converted to defaultQuantity with the alphaX / betaX
+%     of the structure
+%   - with an explicit quantity the dose parameters are values of that
+%     quantity for the whole treatment. They are not converted and divided
+%     by numOfFractions^p, with the fractionExponent p of the quantity
+% The optimization problem evaluates the prepared functions as they are.
+%
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
 % Copyright 2019-2026 the matRad development team.
@@ -34,6 +45,46 @@ classdef matRad_BackProjection < handle
         function obj = matRad_BackProjection()
             obj.d = struct();
             obj.wGrad = [];
+        end
+
+        function [cst, prescriptions] = prepareCst(this, cst, numOfFractions)
+            % Returns a copy of the cst for the optimization of a single
+            % fraction: objectives / constraints are promoted to objects
+            % (accepting the legacy struct formats) and the dose related
+            % ones get their quantity and their dose parameters resolved,
+            % see the class description. Functions that were already
+            % prepared are not changed, the input cst is not modified.
+            %
+            % call:
+            %   cst = prepareCst(cst, numOfFractions)
+            %   [cst, prescriptions] = prepareCst(cst, numOfFractions)
+            %
+            % output:
+            %   cst:            cst with resolved objectives / constraints
+            %   prescriptions:  struct array with one element per dose
+            %                   objective / constraint with the fields
+            %                   cstIndex, functionIndex (cst{cstIndex,6}{functionIndex}),
+            %                   quantity, isAutomatic, values (resolved dose
+            %                   parameters) and dosePerFraction (dose
+            %                   prescription per fraction of automatic
+            %                   functions before the conversion to the
+            %                   quantity, empty otherwise)
+
+            % promotion to objects, without rescaling
+            cst = matRad_fractionateCstFunctions(cst, 1);
+
+            prescriptions = struct('cstIndex', {}, 'functionIndex', {}, 'quantity', {}, 'isAutomatic', {}, ...
+                                   'values', {}, 'dosePerFraction', {});
+            for i = 1:size(cst, 1)
+                for j = 1:numel(cst{i, 6})
+                    if isa(cst{i, 6}{j}, 'matRad_DoseOptimizationFunction')
+                        [cst{i, 6}{j}, prescription] = this.resolvePrescription(cst{i, 6}{j}, cst{i, 5}, numOfFractions);
+                        prescription.cstIndex = i;
+                        prescription.functionIndex = j;
+                        prescriptions(end + 1) = orderfields(prescription, prescriptions); %#ok<AGROW>
+                    end
+                end
+            end
         end
 
         function instantiateQuantities(this, cst)
@@ -207,6 +258,37 @@ classdef matRad_BackProjection < handle
     end
 
     methods (Access = protected)
+        function [optiFunc, prescription] = resolvePrescription(this, optiFunc, tissue, numOfFractions)
+            % resolves quantity and dose parameters of one dose objective /
+            % constraint of a structure with the tissue parameters cst{i,5}
+            prescription = struct('cstIndex', [], 'functionIndex', [], 'quantity', '', 'isAutomatic', false, ...
+                                  'values', [], 'dosePerFraction', []);
+
+            % PROB functions follow the rules of the quantity they request
+            % (physicalDose), not of expectedDose they are evaluated on
+            quantityName = this.getQuantityName(optiFunc);
+
+            if ~optiFunc.isPrescriptionResolved
+                quantity = this.addQuantity(quantityName);
+                if isempty(optiFunc.quantity)
+                    % dose prescription: fractionate, then convert
+                    prescription.isAutomatic = true;
+                    prescription.dosePerFraction = optiFunc.getDoseParameters() / numOfFractions;
+                    optiFunc = optiFunc.setDoseParameters(prescription.dosePerFraction);
+                    optiFunc = quantity.setBiologicalDosePrescriptions(optiFunc, matRad_getFieldOrDefault(tissue, 'alphaX', []), ...
+                                                                       matRad_getFieldOrDefault(tissue, 'betaX', []));
+                else
+                    % literal value of the quantity
+                    optiFunc = quantity.fractionatePrescription(optiFunc, numOfFractions);
+                end
+                optiFunc.quantity = quantityName;
+                optiFunc.isPrescriptionResolved = true;
+            end
+
+            prescription.quantity = quantityName;
+            prescription.values = optiFunc.getDoseParameters();
+        end
+
         function names = getUsedQuantityNames(obj)
             % quantities used in the cst, defaultQuantity if none were instantiated
             names = unique([obj.optimizationQuantities obj.constraintQuantities]);

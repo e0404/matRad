@@ -90,9 +90,14 @@ targetVoxels = cst{ixTarget, 4}{1};
 letDosePhys = resultPhys.LET .* resultPhys.physicalDose;
 
 %% Plan 2: physical dose plus an LET x dose objective in the core
-% The new objective acts on the quantity 'LETxDose'. Like dose parameters, its
-% parameter refers to the whole treatment, so the per-fraction value of
-% plan 1 is multiplied by the number of fractions. We strongly penalize
+% The new objective acts on the quantity 'LETxDose'. As the quantity is set
+% explicitly, its parameter is a value of that quantity (and not a dose
+% prescription that is converted to the default quantity). Like dose
+% parameters, it refers to the whole treatment, and as LET x dose adds up
+% over the fractions, it is divided by the number of fractions for the
+% optimization. The per-fraction value of plan 1 is therefore multiplied by
+% the number of fractions. (The parameter of an objective on the dose-averaged
+% LET, quantity 'LETd', would be used as it is.) We strongly penalize
 % LET x dose above 40% of the maximum of plan 1.
 letDoseThreshold = 0.4 * max(letDosePhys(coreVoxels)) * pln.numOfFractions;
 

@@ -20,6 +20,7 @@ classdef matRad_DoseVariance < matRad_ScalarQuantity
     properties (Constant)
         quantityName = 'doseVariance'
         requiredSubquantities = {}
+        fractionExponent = 2  % variance of a dose: scales with numOfFractions^2 for errors that are the same in every fraction
     end
 
     methods

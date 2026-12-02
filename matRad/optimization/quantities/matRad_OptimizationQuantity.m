@@ -2,6 +2,16 @@ classdef (Abstract) matRad_OptimizationQuantity < handle
 % matRad_OptimizationQuantity Superclass for quantities used in optimization.
 % Results are cached per scenario and recomputed only when w changes.
 %
+% Subclasses declare the constant properties quantityName and
+% requiredSubquantities and should declare the constant property
+% fractionExponent p: a value of the quantity given for the whole treatment
+% (the parameter of an objective / constraint that sets this quantity
+% explicitly) is divided by numOfFractions^p to obtain the value optimized
+% for a single fraction, i.e. p = 1 for quantities that add up over the
+% fractions like the dose, p = 0 for quantities that do not depend on the
+% number of fractions like the dose-averaged LET. Without fractionExponent,
+% such a prescription cannot be used with more than one fraction.
+%
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
 % Copyright 2026 the matRad development team.
@@ -55,6 +65,35 @@ classdef (Abstract) matRad_OptimizationQuantity < handle
             % value accumulated over all CT scenarios in this dij, which is
             % then only evaluated once
             tf = false;
+        end
+
+        function exponent = getFractionExponent(this)
+            % fractionExponent of the quantity, empty if the (user-defined)
+            % quantity does not declare this constant property
+            exponent = [];
+            if matRad_ispropCompat(this, 'fractionExponent')
+                exponent = this.fractionExponent;
+            end
+        end
+
+        function optiFunc = fractionatePrescription(this, optiFunc, numOfFractions)
+            % rescales the dose parameters of an objective / constraint,
+            % given as values of this quantity for the whole treatment, to a
+            % single fraction: value / numOfFractions^fractionExponent
+            % call: optiFunc = fractionatePrescription(optiFunc, numOfFractions)
+            if numOfFractions == 1
+                return
+            end
+            exponent = this.getFractionExponent();
+            if isempty(exponent)
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError(['The optimization quantity ''%s'' (%s) does not declare how its values scale with the number ' ...
+                                      'of fractions (constant property fractionExponent), so a prescription of this quantity cannot ' ...
+                                      'be used with %d fractions!'], this.quantityName, class(this), numOfFractions);
+            end
+            if exponent ~= 0
+                optiFunc = optiFunc.setDoseParameters(optiFunc.getDoseParameters() / numOfFractions^exponent);
+            end
         end
 
         function reset(this)
@@ -117,6 +156,13 @@ classdef (Abstract) matRad_OptimizationQuantity < handle
 
     methods (Static)
         function optiFunc = setBiologicalDosePrescriptions(optiFunc, ~, ~)
+            % converts the dose parameters of an objective / constraint from
+            % a (photon equivalent) dose per fraction to this quantity, using
+            % the tissue parameters alphaX / betaX of its structure. Applied
+            % once during the setup of the optimization to objectives /
+            % constraints without explicit quantity, see
+            % matRad_BackProjection.prepareCst. Identity by default.
+            % call: optiFunc = setBiologicalDosePrescriptions(optiFunc, alphaX, betaX)
         end
 
         function classList = getAvailableQuantities()

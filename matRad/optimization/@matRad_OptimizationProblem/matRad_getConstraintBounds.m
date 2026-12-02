@@ -62,9 +62,6 @@ for  i = 1:size(cst,1)
             %if ~isempty(strfind(cst{i,6}{j}.type,'constraint'))
             if isa(optiFunc,'DoseConstraints.matRad_DoseConstraint')
                 
-                % rescale dose parameters to the optimization quantity if required
-                optiFunc = optiProb.BP.getQuantity(optiFunc).setBiologicalDosePrescriptions(optiFunc,cst{i,5}.alphaX,cst{i,5}.betaX);
-                   
                  cl = [cl;optiFunc.lowerBounds(numel(cst{i,4}{1}))];
                  cu = [cu;optiFunc.upperBounds(numel(cst{i,4}{1}))];
                     
