@@ -29,7 +29,7 @@ classdef matRad_Effect < matRad_DistributionQuantity
         function wGrad = projectGradient(this, dij, fGrad, w, scen)
             sqrtBetaDose = this.subQuantities.sqrtBetaDose.getResult(dij, w, scen);
             wGrad = this.subQuantities.alphaDose.projectGradient(dij, fGrad, w, scen) + ...
-                    this.subQuantities.sqrtBetaDose.projectGradient(dij, 2 * fGrad .* sqrtBetaDose, w, scen);
+                    this.subQuantities.sqrtBetaDose.projectGradient(dij, this.scaleVoxelGradient(fGrad, 2 * sqrtBetaDose), w, scen);
         end
 
         function dij = prepareDij(~, dij, cst, ~)

@@ -25,7 +25,7 @@ classdef matRad_ConstantRBExDose < matRad_DistributionQuantity
         end
 
         function wGrad = projectGradient(this, dij, fGrad, w, scen)
-            wGrad = this.subQuantities.physicalDose.projectGradient(dij, dij.RBE .* fGrad, w, scen);
+            wGrad = this.subQuantities.physicalDose.projectGradient(dij, this.scaleVoxelGradient(fGrad, dij.RBE), w, scen);
         end
 
         function dij = prepareDij(~, dij, ~, ~)

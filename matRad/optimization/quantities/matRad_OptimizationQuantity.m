@@ -98,6 +98,21 @@ classdef (Abstract) matRad_OptimizationQuantity < handle
         function ctScen = getCtScenario(dij, scen)
             [ctScen, ~, ~] = ind2sub(size(dij.physicalDose), scen);
         end
+
+        function fGrad = scaleVoxelGradient(fGrad, voxelFactor)
+            % multiplies every column of the voxel gradient fGrad (nVox x k,
+            % full or sparse) with voxelFactor (nVox x 1 or scalar). Octave
+            % does not broadcast sparse .* vector, hence the diagonal product
+            if isscalar(voxelFactor)
+                fGrad = voxelFactor * fGrad;
+            elseif issparse(fGrad)
+                numOfVoxels = numel(voxelFactor);
+                fGrad = spdiags(voxelFactor(:), 0, numOfVoxels, numOfVoxels) * fGrad;
+            else
+                fGrad = bsxfun(@times, fGrad, voxelFactor(:));
+            end
+        end
+
     end
 
     methods (Static)

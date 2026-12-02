@@ -75,6 +75,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `matRad_MCemittanceBaseData`: the range straggling of carbon and helium ions was computed with the proton straggling constant. The constant is now scaled by Z^2/A^2, so ion beams get less straggling and a larger fitted energy spread in Monte Carlo base data. For helium above about 100 MeV/u the fit previously fell back to a monoenergetic beam (`test_MCemittanceBaseData`)
 - `matRad_TopasMCEngine`: helium beams above 125 MeV/u had ranges that were too short. TOPAS builds its EM tables only up to 500 MeV total kinetic energy by default, and the engine now extends them to 9500 MeV (`test_topasEMTableRange`)
 - `matRad_MCemittanceBaseData` on Octave: depth dose curves starting at a depth > 0 (such as the generic helium machine) were interpolated to NA at the surface, so the Bragg peak width could not be determined and the fitted energy spread was far too large (e.g. 7.7 % instead of 1.0 % at 71 MeV/u). The curves are now extrapolated as in Matlab (`test_MCemittanceBaseData`)
+- Optimization quantities in Octave: constraints on `effect`, `RBExDose`, `BED`, `constantRBExDose` (and `alphaDose` / `sqrtBetaDose` without `dij.mAlphaDose` / `dij.mSqrtBetaDose`) failed with `product: nonconformant arguments`, because the constraint Jacobian passes a sparse matrix to `projectGradient` and Octave does not broadcast `sparse .* vector`. The quantities now scale voxel gradients with the new `matRad_OptimizationQuantity.scaleVoxelGradient`
 
 ### Changed
 
@@ -97,6 +98,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `matRad_prepareBiologicalOptimizationDij` takes `(dij, cst, computeGamma)` instead of a projection object as third argument; `computeGamma` defaults to `false`
 - Constraint bounds on `BED` are now scaled to BED like the constraint values (previously they were left unscaled)
 - `PROB` objectives no longer restrict the optimization of all other objectives to the nominal scenarios, so `PROB` can be combined with scenario based robustness (e.g. `STOCH`, `COWC`) on other structures
+- Optimizing `effect` or `BED` (and variable `RBExDose`) on a dij without `dij.mAlphaDose` / `dij.mSqrtBetaDose` no longer applies a constant RBE inside the effect. The old `matRad_EffectProjection` (and with it `matRad_BEDProjection` / `matRad_VariableRBEProjection`) scaled the physical dose with `dij.RBE` whenever that field was present and finite, as it is for a dij computed with a constant RBE model, i.e. it used `ax .* (RBE .* d) + bx .* (RBE .* d).^2`. The quantities `alphaDose` / `sqrtBetaDose` (`matRad_AlphaDose`, `matRad_SqrtBetaDose`) now always fall back to `ax .* d` and `sqrt(bx) .* d` on the physical dose `d` and ignore `dij.RBE`; a constant RBE is only applied by the quantity `constantRBExDose`
+- `matRad_RBExDose` inverts the effect with the numerically stable `2 * effect ./ (sqrt(ax.^2 + 4 * bx .* effect) + ax)` instead of `sqrt(effect ./ bx + gamma.^2) - gamma`, which cancels for small `bx`. Voxels with `bx == 0` and `ax > 0` now get `effect / ax` instead of zero. `dij.gamma` is no longer needed and no longer added to the dij during optimization; `matRad_prepareBiologicalOptimizationDij(dij, cst, true)` still computes it
 
 ### Deprecated
 

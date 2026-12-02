@@ -34,7 +34,7 @@ classdef matRad_AlphaDose < matRad_DijQuantity
             if isfield(dij, this.dijField)
                 wGrad = projectGradient@matRad_DijQuantity(this, dij, fGrad, w, scen);
             else
-                wGrad = ((fGrad .* this.getVoxelScaling(dij, scen))' * dij.physicalDose{scen})';
+                wGrad = (this.scaleVoxelGradient(fGrad, this.getVoxelScaling(dij, scen))' * dij.physicalDose{scen})';
             end
         end
 

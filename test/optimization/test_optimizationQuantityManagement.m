@@ -56,13 +56,13 @@ for name = {'physicalDose', 'LETd', 'alphaDose', 'sqrtBetaDose'}
 end
 
 function test_biologicalQuantitiesPrepareTissueParameters
-% ax / bx / gamma are added from the alphaX / betaX of the cst
+% ax / bx are added from the alphaX / betaX of the cst
 [dij, w] = helper_dij();
 bp = matRad_BackProjection();
 cst = helper_cst('RBExDose');
 bp.instantiateQuantities(cst);
 dij = bp.prepareDij(dij, cst);
-assertTrue(all(isfield(dij, {'ax', 'bx', 'ixDose', 'gamma'})));
+assertTrue(all(isfield(dij, {'ax', 'bx', 'ixDose'})));
 
 voi = cst{1, 4}{1};
 assertElementsAlmostEqual(dij.ax{1}(voi), cst{1, 5}.alphaX * ones(size(voi)));
@@ -98,7 +98,15 @@ assertEqual(fieldnames(bp.quantities), {'LETd'});
 assertEqual(bp.optimizationQuantities, {'LETd'});
 
 bp.instantiateQuantities(helper_cst('RBExDose'));
-assertFalse(bp.quantities.effect == effect);
+% a new effect instance: a result computed with the old one does not fill
+% its cache (handle comparison with == is not available in Octave)
+[dij, w] = helper_dij();
+dij.mAlphaDose = cellfun(@(D) 0.3 * D, dij.physicalDose, 'UniformOutput', false);
+dij.mSqrtBetaDose = cellfun(@(D) 0.2 * D, dij.physicalDose, 'UniformOutput', false);
+effect.getResult(dij, w, 1);
+assertEqual(effect.wCache, w);
+assertTrue(isempty(bp.quantities.effect.wCache));
+assertTrue(isempty(bp.quantities.RBExDose.subQuantities.effect.wCache));
 
 function test_quantityInObjectiveAndConstraintIsShared
 cst = helper_cst('LETd');
@@ -117,7 +125,17 @@ bp.defaultQuantity = 'effect';
 bp.instantiateQuantities(cst);
 assertEqual(bp.optimizationQuantities, {'effect'});
 assertEqual(bp.getQuantityName(cst{1, 6}{1}), 'effect');
-assertTrue(bp.getQuantity(cst{1, 6}{1}) == bp.quantities.effect);
+% getQuantity returns the instance held by the back projection: a result
+% computed with it fills the cache of bp.quantities.effect (handle
+% comparison with == is not available in Octave)
+[dij, w] = helper_dij();
+dij.mAlphaDose = cellfun(@(D) 0.3 * D, dij.physicalDose, 'UniformOutput', false);
+dij.mSqrtBetaDose = cellfun(@(D) 0.2 * D, dij.physicalDose, 'UniformOutput', false);
+quantity = bp.getQuantity(cst{1, 6}{1});
+assertEqual(class(quantity), 'matRad_Effect');
+assertTrue(isempty(bp.quantities.effect.wCache));
+quantity.getResult(dij, w, 1);
+assertEqual(bp.quantities.effect.wCache, w);
 
 function test_deprecatedSingleScenarioInterface
 [dij, w] = helper_dij();

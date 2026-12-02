@@ -31,7 +31,40 @@ assertElementsAlmostEqual(helper_eval('BED', dij, w), BED);
 RBExDose = zeros(size(effect));
 RBExDose(ix) = sqrt(effect(ix) ./ dij.bx{1}(ix) + dij.gamma{1}(ix).^2) - dij.gamma{1}(ix);
 assertElementsAlmostEqual(helper_eval('RBExDose', dij, w), RBExDose);
+% dij.gamma is not needed
+assertElementsAlmostEqual(helper_eval('RBExDose', rmfield(dij, 'gamma'), w), RBExDose);
 assertElementsAlmostEqual(helper_eval('constantRBExDose', dij, w), dij.RBE * dij.physicalDose{1} * w);
+
+function test_RBExDoseWithoutBeta
+% voxels with bx == 0 and ax > 0: RBExDose = effect / ax. Voxels without
+% tissue parameters and voxels without dose stay zero.
+[dij, w] = helper_quantityDij(false);
+dij = rmfield(dij, 'gamma');
+dij.ax = {[0.1; 0.2; 0.3; 0; 0]};
+dij.bx = {[0.05; 0; 0; 0; 0]};
+dij.ixDose = {dij.bx{1} ~= 0};
+dose = dij.physicalDose{1} * w;
+quantity = helper_quantity('RBExDose');
+RBExDose = quantity.getResult(dij, w, 1);
+assertTrue(all(isfinite(RBExDose)));
+% the fallback effect is ax .* dose + bx .* dose.^2, so RBExDose is the dose
+assertElementsAlmostEqual(RBExDose(1:3), dose(1:3));
+assertEqual(RBExDose(4:5), [0; 0]);
+
+c = (1:dij.doseGrid.numOfVoxels)' / dij.doseGrid.numOfVoxels;
+f = @(x) c' * helper_evalInstance(quantity, dij, x);
+grad = quantity.projectGradient(dij, c, w, 1);
+assertTrue(all(isfinite(grad)));
+assertElementsAlmostEqual(grad, helper_finiteDifference(f, w), 'relative', 1e-5);
+
+function test_RBExDoseIsStableForSmallBeta
+% the gamma form sqrt(effect / bx + gamma^2) - gamma cancels for bx -> 0
+[dij, w] = helper_quantityDij(false);
+dij.bx = {[1e-18; 1e-18; 1e-18; 0; 1e-18]};
+dij.ixDose = {dij.bx{1} ~= 0};
+dose = dij.physicalDose{1} * w;
+RBExDose = helper_eval('RBExDose', dij, w);
+assertElementsAlmostEqual(RBExDose([1 2 3 5]), dose([1 2 3 5]), 'relative', 1e-10);
 
 function test_effectWithoutAlphaBetaDij
 % the fallback uses the physical dose, dij.RBE (set in the helper) is ignored
@@ -57,14 +90,27 @@ for withAlphaBetaDij = [true false]
 end
 
 function test_matrixGradientEqualsColumnwiseGradient
-[dij, w] = helper_quantityDij(true);
+% sparse (as passed by the constraint Jacobian) and full matrix gradients,
+% with and without the alpha / sqrt(beta) dose influence, scalar and voxel-wise RBE
 C = sparse([1 0; 0 2; 1 1; 0 0; 3 0]);
-for name = {'physicalDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'}
-    quantity = helper_quantity(name{1});
-    quantity.getResult(dij, w, 1);
-    J = quantity.projectGradient(dij, C, w, 1);
-    assertElementsAlmostEqual(full(J(:, 1)), quantity.projectGradient(dij, full(C(:, 1)), w, 1));
-    assertElementsAlmostEqual(full(J(:, 2)), quantity.projectGradient(dij, full(C(:, 2)), w, 1));
+names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'};
+for withAlphaBetaDij = [true false]
+    for voxelWiseRBE = [false true]
+        [dij, w] = helper_quantityDij(withAlphaBetaDij);
+        if voxelWiseRBE
+            dij.RBE = [1.1; 1.2; 1; 1.1; 1.3];
+        end
+        for name = names
+            quantity = helper_quantity(name{1});
+            quantity.getResult(dij, w, 1);
+            J = quantity.projectGradient(dij, C, w, 1);
+            JFull = quantity.projectGradient(dij, full(C), w, 1);
+            assertEqual(size(J), [dij.totalNumOfBixels 2]);
+            assertElementsAlmostEqual(full(J), full(JFull));
+            assertElementsAlmostEqual(full(J(:, 1)), quantity.projectGradient(dij, full(C(:, 1)), w, 1));
+            assertElementsAlmostEqual(full(J(:, 2)), quantity.projectGradient(dij, full(C(:, 2)), w, 1));
+        end
+    end
 end
 
 function test_resultIsCachedForSameWeights
@@ -84,8 +130,18 @@ bp.instantiateQuantities(cst);
 assertEqual(sort(bp.optimizationQuantities), sort({'physicalDose', 'RBExDose'}));
 assertEqual(bp.constraintQuantities, {'BED'});
 assertTrue(all(isfield(bp.quantities, {'physicalDose', 'RBExDose', 'BED', 'effect', 'alphaDose', 'sqrtBetaDose'})));
-assertTrue(bp.quantities.RBExDose.subQuantities.effect == bp.quantities.effect);
-assertTrue(bp.quantities.BED.subQuantities.effect == bp.quantities.effect);
+% RBExDose and BED share the effect instance of the back projection: a
+% result computed through one handle fills the cache seen through the others
+% (handle comparison with == is not available in Octave)
+[dij, w] = helper_quantityDij(true);
+assertTrue(isempty(bp.quantities.effect.wCache));
+assertTrue(isempty(bp.quantities.BED.subQuantities.effect.wCache));
+bp.quantities.RBExDose.subQuantities.effect.getResult(dij, w, 1);
+assertEqual(bp.quantities.effect.wCache, w);
+assertEqual(bp.quantities.BED.subQuantities.effect.wCache, w);
+bp.quantities.effect.reset();
+assertTrue(isempty(bp.quantities.RBExDose.subQuantities.effect.wCache));
+assertTrue(isempty(bp.quantities.BED.subQuantities.effect.wCache));
 
 function test_backProjectionComputeAndGradient
 [dij, w] = helper_quantityDij(true);

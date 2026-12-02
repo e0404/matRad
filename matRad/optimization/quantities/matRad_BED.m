@@ -26,7 +26,7 @@ classdef matRad_BED < matRad_DistributionQuantity
         end
 
         function wGrad = projectGradient(this, dij, fGrad, w, scen)
-            wGrad = this.subQuantities.effect.projectGradient(dij, fGrad .* this.getInverseAlpha(dij, scen), w, scen);
+            wGrad = this.subQuantities.effect.projectGradient(dij, this.scaleVoxelGradient(fGrad, this.getInverseAlpha(dij, scen)), w, scen);
         end
 
         function dij = prepareDij(~, dij, cst, ~)
