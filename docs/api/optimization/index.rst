@@ -8,6 +8,7 @@ optimization
    basefuncs
    optimizers
    projections
+   quantities
 
 Optimization Problems
 ---------------------
