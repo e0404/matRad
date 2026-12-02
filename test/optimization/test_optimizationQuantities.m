@@ -1,0 +1,253 @@
+function test_suite = test_optimizationQuantities
+
+test_functions = localfunctions();
+
+initTestSuite;
+
+function test_availableQuantities
+names = {matRad_OptimizationQuantity.getAvailableQuantities().quantityName};
+expected = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', ...
+            'expectedDose', 'doseVariance'};
+assertTrue(all(ismember(expected, names)));
+
+function test_unknownQuantityFails
+assertExceptionThrown(@() matRad_OptimizationQuantity.create('notAQuantity'), 'matRad:Error');
+
+function test_dijQuantityValues
+[dij, w] = helper_quantityDij(true);
+assertElementsAlmostEqual(helper_eval('physicalDose', dij, w), dij.physicalDose{1} * w);
+assertElementsAlmostEqual(helper_eval('alphaDose', dij, w), dij.mAlphaDose{1} * w);
+assertElementsAlmostEqual(helper_eval('sqrtBetaDose', dij, w), dij.mSqrtBetaDose{1} * w);
+assertElementsAlmostEqual(helper_eval('LETd', dij, w), dij.mLETDose{1} * w);
+
+function test_biologicalQuantityValues
+[dij, w] = helper_quantityDij(true);
+effect = dij.mAlphaDose{1} * w + (dij.mSqrtBetaDose{1} * w).^2;
+assertElementsAlmostEqual(helper_eval('effect', dij, w), effect);
+ix = dij.ixDose{1};
+BED = zeros(size(effect));
+BED(ix) = effect(ix) ./ dij.ax{1}(ix);
+assertElementsAlmostEqual(helper_eval('BED', dij, w), BED);
+RBExDose = zeros(size(effect));
+RBExDose(ix) = sqrt(effect(ix) ./ dij.bx{1}(ix) + dij.gamma{1}(ix).^2) - dij.gamma{1}(ix);
+assertElementsAlmostEqual(helper_eval('RBExDose', dij, w), RBExDose);
+assertElementsAlmostEqual(helper_eval('constantRBExDose', dij, w), dij.RBE * dij.physicalDose{1} * w);
+
+function test_effectWithoutAlphaBetaDij
+% the fallback uses the physical dose, dij.RBE (set in the helper) is ignored
+[dij, w] = helper_quantityDij(false);
+dose = dij.physicalDose{1} * w;
+effect = dij.ax{1} .* dose + dij.bx{1} .* dose.^2;
+assertElementsAlmostEqual(helper_eval('effect', dij, w), effect);
+
+function test_gradientsMatchFiniteDifferences
+for withAlphaBetaDij = [true false]
+    [dij, w] = helper_quantityDij(withAlphaBetaDij);
+    names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'};
+    if withAlphaBetaDij
+        names{end + 1} = 'LETd';
+    end
+    c = (1:dij.doseGrid.numOfVoxels)' / dij.doseGrid.numOfVoxels;
+    for name = names
+        quantity = helper_quantity(name{1});
+        f = @(x) c' * helper_evalInstance(quantity, dij, x);
+        grad = quantity.projectGradient(dij, c, w, 1);
+        assertElementsAlmostEqual(grad, helper_finiteDifference(f, w), 'relative', 1e-5);
+    end
+end
+
+function test_matrixGradientEqualsColumnwiseGradient
+[dij, w] = helper_quantityDij(true);
+C = sparse([1 0; 0 2; 1 1; 0 0; 3 0]);
+for name = {'physicalDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'}
+    quantity = helper_quantity(name{1});
+    quantity.getResult(dij, w, 1);
+    J = quantity.projectGradient(dij, C, w, 1);
+    assertElementsAlmostEqual(full(J(:, 1)), quantity.projectGradient(dij, full(C(:, 1)), w, 1));
+    assertElementsAlmostEqual(full(J(:, 2)), quantity.projectGradient(dij, full(C(:, 2)), w, 1));
+end
+
+function test_resultIsCachedForSameWeights
+[dij, w] = helper_quantityDij(true);
+quantity = matRad_OptimizationQuantity.create('physicalDose');
+d1 = quantity.getResult(dij, w, 1);
+dijChanged = dij;
+dijChanged.physicalDose{1} = 2 * dij.physicalDose{1};
+assertEqual(quantity.getResult(dijChanged, w, 1), d1);
+assertElementsAlmostEqual(quantity.getResult(dijChanged, 2 * w, 1), 4 * d1);
+
+function test_backProjectionInstantiatesSharedSubquantities
+cst = helper_cst({'', 'RBExDose', 'BED'});
+bp = matRad_BackProjection();
+bp.defaultQuantity = 'physicalDose';
+bp.instantiateQuantities(cst);
+assertEqual(sort(bp.optimizationQuantities), sort({'physicalDose', 'RBExDose'}));
+assertEqual(bp.constraintQuantities, {'BED'});
+assertTrue(all(isfield(bp.quantities, {'physicalDose', 'RBExDose', 'BED', 'effect', 'alphaDose', 'sqrtBetaDose'})));
+assertTrue(bp.quantities.RBExDose.subQuantities.effect == bp.quantities.effect);
+assertTrue(bp.quantities.BED.subQuantities.effect == bp.quantities.effect);
+
+function test_backProjectionComputeAndGradient
+[dij, w] = helper_quantityDij(true);
+cst = helper_cst({'physicalDose', 'effect', 'effect'});
+bp = matRad_BackProjection();
+bp.instantiateQuantities(cst);
+bp.compute(dij, w);
+d = bp.GetResult();
+assertElementsAlmostEqual(d.physicalDose{1}, dij.physicalDose{1} * w);
+assertFalse(isfield(d, 'BED'));
+
+c = ones(dij.doseGrid.numOfVoxels, 1);
+fGrad.physicalDose = {c};
+fGrad.effect = {c};
+bp.computeGradient(dij, fGrad, w);
+expected = bp.quantities.physicalDose.projectGradient(dij, c, w, 1) + bp.quantities.effect.projectGradient(dij, c, w, 1);
+assertElementsAlmostEqual(bp.GetGradient(), expected);
+
+function test_setBiologicalDosePrescriptions
+obj = DoseObjectives.matRad_SquaredOverdosing(1, 2);
+obj = matRad_Effect.setBiologicalDosePrescriptions(obj, 0.5, 0.05);
+assertElementsAlmostEqual(obj.parameters{1}, 1.2);
+obj = DoseObjectives.matRad_SquaredOverdosing(1, 2);
+obj = matRad_BED.setBiologicalDosePrescriptions(obj, 0.5, 0.05);
+assertElementsAlmostEqual(obj.parameters{1}, 2.4);
+obj = DoseObjectives.matRad_SquaredOverdosing(1, 2);
+obj = matRad_RBExDose.setBiologicalDosePrescriptions(obj, 0.5, 0.05);
+assertElementsAlmostEqual(obj.parameters{1}, 2);
+
+function test_quantityStructRoundTrip
+obj = DoseObjectives.matRad_SquaredOverdosing(1, 2);
+obj.quantity = 'LETd';
+s = struct(obj);
+assertEqual(s.quantity, 'LETd');
+obj2 = matRad_DoseOptimizationFunction.createInstanceFromStruct(s);
+assertEqual(obj2.quantity, 'LETd');
+
+function test_deprecatedProjectionsSetDefaultQuantity
+assertEqual(matRad_DoseProjection().defaultQuantity, 'physicalDose');
+assertEqual(matRad_ConstantRBEProjection().defaultQuantity, 'constantRBExDose');
+assertEqual(matRad_EffectProjection().defaultQuantity, 'effect');
+assertEqual(matRad_VariableRBEProjection().defaultQuantity, 'RBExDose');
+assertEqual(matRad_BEDProjection().defaultQuantity, 'BED');
+
+function test_physicalDoseHonorsScaleFactor
+[dij, w] = helper_quantityDij(true);
+dij.scaleFactor = 2.5;
+assertElementsAlmostEqual(helper_eval('physicalDose', dij, w), dij.physicalDose{1} * (2.5 * w));
+quantity = helper_quantity('physicalDose');
+fGrad = [1; 0; 2; 0; 1];
+f = @(x) fGrad' * quantity.computeQuantity(dij, x, 1);
+assertElementsAlmostEqual(quantity.projectGradient(dij, fGrad, w, 1), helper_finiteDifference(f, w));
+
+function test_backProjectionWithoutCstUsesDefaultQuantity
+[dij, w] = helper_quantityDij(true);
+bp = matRad_BackProjection();
+bp.defaultQuantity = 'LETd';
+bp.compute(dij, w);
+d = bp.GetResult();
+assertEqual(fieldnames(d), {'LETd'});
+assertElementsAlmostEqual(d.LETd{1}, dij.mLETDose{1} * w);
+
+function test_expectedDoseAndDoseVariance
+[dij, w] = helper_probabilisticDij();
+assertElementsAlmostEqual(helper_eval('expectedDose', dij, w), dij.physicalDoseExp{1} * w);
+assertElementsAlmostEqual(helper_eval('doseVariance', dij, w), [w' * dij.physicalDoseOmega{1} * w; 0]);
+
+% gradients against finite differences, with matrix input
+fGradExp = [1 0; 0 2; 1 1; 0 0; 3 0];
+fGradVar = [2 1; 5 0];
+for c = 1:2
+    q = helper_quantity('expectedDose');
+    f = @(x) fGradExp(:, c)' * q.computeQuantity(dij, x, 1);
+    gExp = q.projectGradient(dij, fGradExp, w, 1);
+    assertElementsAlmostEqual(gExp(:, c), helper_finiteDifference(f, w));
+
+    q = helper_quantity('doseVariance');
+    f = @(x) fGradVar(:, c)' * q.computeQuantity(dij, x, 1);
+    gVar = q.projectGradient(dij, fGradVar, w, 1);
+    assertElementsAlmostEqual(gVar(:, c), helper_finiteDifference(f, w), 'relative', 1e-6);
+end
+
+function test_doseVarianceIsScalarPerStructure
+[dij, ~] = helper_probabilisticDij();
+quantity = helper_quantity('doseVariance');
+assertTrue(isa(quantity, 'matRad_ScalarQuantity'));
+assertEqual(quantity.getResultSize(dij), 2);
+assertTrue(isa(helper_quantity('expectedDose'), 'matRad_DistributionQuantity'));
+
+function test_probabilisticQuantitiesNeedScenarioModel
+[dij, ~] = helper_quantityDij(true);
+cst = helper_cst({'physicalDose', 'physicalDose', 'physicalDose'});
+quantity = helper_quantity('expectedDose');
+assertExceptionThrown(@() quantity.prepareDij(dij, cst), 'matRad:Error');
+
+function test_probRobustnessOnlyForPhysicalDose
+bp = matRad_BackProjection();
+cst = helper_cst({'RBExDose', 'RBExDose', 'RBExDose'});
+cst{1, 6}{1}.robustness = 'PROB';
+assertExceptionThrown(@() bp.instantiateQuantities(cst), 'matRad:Error');
+
+cst = helper_cst({'physicalDose', 'physicalDose', 'physicalDose'});
+cst{1, 6}{1}.robustness = 'PROB';
+bp.instantiateQuantities(cst);
+assertTrue(all(ismember({'doseVariance', 'expectedDose', 'physicalDose'}, bp.optimizationQuantities)));
+assertEqual(bp.getEvaluatedQuantityName(cst{1, 6}{1}), 'expectedDose');
+
+function [dij, w] = helper_probabilisticDij()
+[dij, w] = helper_quantityDij(true);
+dij.physicalDoseExp = {0.9 * dij.physicalDose{1}};
+A = [1 0.2 0; 0.1 1 0.3; 0 0.4 0.8];
+dij.physicalDoseOmega = {A' * A; []};
+
+function [dij, w] = helper_quantityDij(withAlphaBetaDij)
+numOfVoxels = 5;
+dij.doseGrid.numOfVoxels = numOfVoxels;
+dij.totalNumOfBixels = 3;
+dij.physicalDose = {sparse([1 0 0.5; 0.2 1 0; 0 0.3 1; 0 0 0; 0.5 0.5 0.5])};
+if withAlphaBetaDij
+    dij.mAlphaDose = {dij.physicalDose{1} .* 0.3};
+    dij.mSqrtBetaDose = {dij.physicalDose{1} .* sqrt(0.04)};
+    dij.mLETDose = {dij.physicalDose{1} .* 2};
+end
+dij.ax = {[0.1; 0.2; 0.3; 0; 0.1]};
+dij.bx = {[0.05; 0.05; 0.03; 0; 0.02]};
+dij.ixDose = {dij.bx{1} ~= 0};
+dij.gamma = {zeros(numOfVoxels, 1)};
+dij.gamma{1}(dij.ixDose{1}) = dij.ax{1}(dij.ixDose{1}) ./ (2 * dij.bx{1}(dij.ixDose{1}));
+dij.RBE = 1.1;
+w = [1; 2; 0.5];
+
+function quantity = helper_quantity(name)
+bp = matRad_BackProjection();
+quantity = bp.addQuantity(name);
+
+function d = helper_eval(name, dij, w)
+d = helper_evalInstance(helper_quantity(name), dij, w);
+
+function d = helper_evalInstance(quantity, dij, w)
+d = quantity.getResult(dij, w, 1);
+
+function g = helper_finiteDifference(f, w)
+h = 1e-6;
+g = zeros(size(w));
+for i = 1:numel(w)
+    e = zeros(size(w));
+    e(i) = h;
+    g(i) = (f(w + e) - f(w - e)) / (2 * h);
+end
+
+function cst = helper_cst(quantities)
+% Two objectives and one constraint on a single target
+cst = cell(1, 6);
+cst{1, 1} = 0;
+cst{1, 2} = 'Target';
+cst{1, 3} = 'TARGET';
+cst{1, 4} = {[1; 2; 3]};
+cst{1, 5} = struct('alphaX', 0.1, 'betaX', 0.05);
+obj1 = DoseObjectives.matRad_SquaredDeviation(100, 2);
+obj1.quantity = quantities{1};
+obj2 = DoseObjectives.matRad_SquaredOverdosing(10, 2);
+obj2.quantity = quantities{2};
+constr = DoseConstraints.matRad_MinMaxDose(0, 3);
+constr.quantity = quantities{3};
+cst{1, 6} = {obj1, obj2, constr};
