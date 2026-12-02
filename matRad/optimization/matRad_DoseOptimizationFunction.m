@@ -8,6 +8,7 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
     %
     % The property quantity selects the quantity the function acts on and how
     % its dose parameters are understood (all refer to the whole treatment):
+    %
     %   - quantity = '' (default, automatic): the function acts on the default
     %     quantity pln.propOpt.quantityOpt and its dose parameters are a dose
     %     prescription in Gy. They are divided by the number of fractions and
@@ -17,6 +18,7 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
     %     are values of that quantity. They are not converted and scaled to a
     %     fraction with the rule of the quantity (its fractionExponent p):
     %     value / numOfFractions^p.
+    %
     % This is resolved once when the optimization is set up
     % (matRad_BackProjection.prepareCst), on an internal copy of the cst.
     %

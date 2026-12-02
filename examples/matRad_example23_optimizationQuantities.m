@@ -22,9 +22,10 @@
 % (iv)  how to compare the plans with dose and LET volume histograms
 %
 % Available quantities are, e.g., 'physicalDose', 'LETxDose' (LET x dose),
-% 'LETd' (dose-averaged LET), 'RBExDose', 'constantRBExDose', 'effect' and
-% 'BED'. Objectives and constraints without a quantity use
-% pln.propOpt.quantityOpt.
+% 'LETd' (dose-averaged LET), 'RBExDose' (with the constant RBE or the
+% variable RBE model of the dose influence matrix), 'effect', 'BED',
+% 'alphaDose' and 'sqrtBetaDose'. Objectives and constraints without a
+% quantity use pln.propOpt.quantityOpt.
 
 %% set matRad runtime configuration
 matRad_rc; % If this throws an error, run it from the parent directory first to set the paths

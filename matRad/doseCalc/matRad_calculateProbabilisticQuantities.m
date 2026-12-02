@@ -12,13 +12,12 @@ function [dij] = matRad_calculateProbabilisticQuantities(dij,cst,pln,mode4D,fNam
 %   dij:        matRad dij struct
 %   cst:        matRad cst struct (in dose grid resolution)
 %   pln:        matRad pln struct
-%   mode4D:     (Optional) Handling of 4D phases (CT scenarios):
-%               - 'phase' : create statistics per CT scenario over its
-%                           setup / range error scenarios (default)
-%               - 'all'   : one statistic over the scenarios of all CT
-%                           scenarios, stored at index 1. The Omega
-%                           matrices use the union of the VOI voxels over
-%                           all CT scenarios
+%   mode4D:     (Optional) Handling of 4D phases (CT scenarios): 'phase'
+%               (default) creates statistics per CT scenario over its
+%               setup / range error scenarios, 'all' one statistic over the
+%               scenarios of all CT scenarios, stored at index 1 (the Omega
+%               matrices then use the union of the VOI voxels over all CT
+%               scenarios)
 %   fNames:     (Optional) cell array of dij fields to compute E[.] and
 %               Omega[.] for. Default: {'physicalDose'}, or
 %               {'mAlphaDose','mSqrtBetaDose'} for biological optimization
@@ -54,7 +53,7 @@ if nargin < 4 || isempty(mode4D)
 elseif ~any(strcmpi(mode4D,{'phase','all'}))
     matRad_cfg.dispError('4D calculation mode %s unknown, allowed is only ''phase'' or ''all''',mode4D);
 end
-    
+
 
 matRad_cfg.dispInfo('Calculating probabilistic quantities E[D] & Omega[D] ...\n');
 
