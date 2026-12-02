@@ -250,6 +250,7 @@ classdef MatRad_Config < handle
             obj.defaults.propOpt.runDAO = 0;
             obj.defaults.propOpt.clearUnusedVoxels = false;
             obj.defaults.propOpt.enableGPU = false;
+            obj.defaults.propOpt.prob4D = 'phase'; % PROB: expected dose / variance per CT scenario ('phase') or over all ('all')
 
             % Sequencing Options
             obj.defaults.propSeq.sequencer = {'siochi', 'IMPT'};
