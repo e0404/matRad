@@ -165,6 +165,7 @@ The quantities are aligned with those of the Python sister project `pyRadPlan <h
 For ``'PROB'``, the integral variance of matRad divided by the number of voxels of the structure equals the mean voxel-wise variance. matRad implements it through the precomputed expected dose influence and the covariance (Omega) matrices instead of evaluating the scenarios.
 
 The setup of the optimization problem (fractionation, scenario selection, quantities and initial weights) is done by :func:`matRad_initOptimization`, which :func:`matRad_fluenceOptimization` calls before running the optimizer.
+The initial weights are scaled to the highest target prescription of a single quantity: the default quantity if a target has a prescription for it, otherwise the first of ``physicalDose``, ``RBExDose``, ``effect`` and ``BED`` with one. :func:`matRad_directApertureOptimization` uses the same default quantity ``pln.propOpt.quantityOpt`` for objectives and constraints without ``quantity``.
 
 DVH constraints and the adaptive logistic approximation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

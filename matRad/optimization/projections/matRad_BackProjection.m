@@ -427,6 +427,43 @@ classdef matRad_BackProjection < handle
     end
 
     methods (Static)
+        function [defaultQuantity, quantityOpt] = getDefaultQuantityFromPln(pln)
+            % quantity for objectives / constraints without explicit quantity:
+            % pln.propOpt.quantityOpt, or the quantity suggested by the
+            % biological model of the plan if it is not set. An unknown
+            % quantity is replaced by 'physicalDose' with a warning.
+            % call: [defaultQuantity, quantityOpt] = matRad_BackProjection.getDefaultQuantityFromPln(pln)
+            %
+            % output:
+            %   defaultQuantity: value for the property defaultQuantity
+            %   quantityOpt:     value for pln.propOpt.quantityOpt
+            matRad_cfg = MatRad_Config.instance();
+
+            quantityOpt = '';
+            if isfield(pln, 'propOpt') && isfield(pln.propOpt, 'quantityOpt')
+                quantityOpt = pln.propOpt.quantityOpt;
+            end
+
+            if isempty(quantityOpt)
+                bioModel = matRad_getFieldOrDefault(pln, 'bioModel', 'none');
+                if ~isa(bioModel, 'matRad_BiologicalModel')
+                    bioModel = matRad_BiologicalModel.validate(bioModel, pln.radiationMode);
+                end
+                quantityOpt = bioModel.defaultReportQuantity;
+                matRad_cfg.dispWarning('quantityOpt was not provided, using quantity suggested by biological model: %s', quantityOpt);
+            end
+
+            % deprecated quantity names are replaced by the back projection
+            defaultQuantity = quantityOpt;
+            deprecatedQuantities = {'constantRBExDose'};
+
+            availableQuantities = matRad_OptimizationQuantity.getAvailableQuantities();
+            if ~any(strcmp([{availableQuantities.quantityName} deprecatedQuantities], defaultQuantity))
+                matRad_cfg.dispWarning('Did not recognize optimization quantity ''%s''! Using physical dose optimization!', defaultQuantity);
+                defaultQuantity = 'physicalDose';
+            end
+        end
+
         % Deprecated, use the setBiologicalDosePrescriptions of the quantity
         function optiFunc = setBiologicalDosePrescriptions(optiFunc, ~, ~)
         end

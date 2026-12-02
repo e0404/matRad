@@ -54,7 +54,7 @@ end
 
 % check objectives and constraints and resolve their quantity and
 % prescription for a single fraction on the internal copy of the cst
-[pln, defaultQuantity] = matRad_getDefaultQuantity(pln);
+[defaultQuantity, pln.propOpt.quantityOpt] = matRad_BackProjection.getDefaultQuantityFromPln(pln);
 backProjection = matRad_BackProjection();
 backProjection.defaultQuantity = defaultQuantity;
 % RBExDose chooses its computation from the dij, a constant RBE model wins
@@ -168,28 +168,6 @@ end
 ixInitScen = scen4D(find(~cellfun(@isempty, dij.physicalDose(scen4D, 1, 1)), 1, 'first'));
 if isempty(ixInitScen)
     ixInitScen = 1;
-end
-
-end
-
-function [pln, defaultQuantity] = matRad_getDefaultQuantity(pln)
-% quantity for objectives / constraints without explicit quantity
-
-matRad_cfg = MatRad_Config.instance();
-
-if ~isfield(pln.propOpt, 'quantityOpt') || isempty(pln.propOpt.quantityOpt)
-    pln.propOpt.quantityOpt = pln.bioModel.defaultReportQuantity;
-    matRad_cfg.dispWarning('quantityOpt was not provided, using quantity suggested by biological model: %s', pln.propOpt.quantityOpt);
-end
-
-% deprecated quantity names are replaced by the back projection
-defaultQuantity = pln.propOpt.quantityOpt;
-deprecatedQuantities = {'constantRBExDose'};
-
-availableQuantities = matRad_OptimizationQuantity.getAvailableQuantities();
-if ~any(strcmp([{availableQuantities.quantityName} deprecatedQuantities], defaultQuantity))
-    matRad_cfg.dispWarning('Did not recognize optimization quantity ''%s''! Using physical dose optimization!', defaultQuantity);
-    defaultQuantity = 'physicalDose';
 end
 
 end
@@ -310,7 +288,7 @@ function wInit = matRad_initWeights(dij, cst, prescriptions, backProjection, ixI
 
 matRad_cfg = MatRad_Config.instance();
 
-[doseTarget, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions);
+[doseTarget, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions, backProjection.defaultQuantity);
 
 wOnes = ones(dij.totalNumOfBixels, 1);
 
@@ -381,51 +359,60 @@ end
 
 end
 
-function [target, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions)
-% maximum finite target prescription per fraction of the quantities that
-% drive the weight initialization. Objectives / constraints without explicit
-% quantity contribute their dose prescription (isDose = true, the weight
-% initialization converts it to quantityInit), the ones with an explicit
-% quantity the value of that quantity (isDose = false).
+function [target, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxTargetPrescription(cst, prescriptions, defaultQuantity)
+% maximum finite target prescription per fraction that drives the weight
+% initialization. Values of different quantities are not comparable, so the
+% maximum is taken over the prescriptions of a single quantity: the default
+% quantity if a target has prescriptions for it, otherwise the first of
+% physicalDose, RBExDose, effect and BED with a target prescription. Within
+% that quantity, dose prescriptions (objectives / constraints without
+% explicit quantity, isDose = true, converted to quantityInit by the weight
+% initialization) take precedence over values of the quantity itself
+% (explicit quantity, isDose = false).
 
-% quantities whose prescriptions are used for the weight scaling
+% quantities whose prescriptions can be used for the weight scaling
 initQuantities = {'physicalDose', 'RBExDose', 'effect', 'BED'};
+isDefault = strcmp(initQuantities, defaultQuantity);
+initQuantities = [initQuantities(isDefault) initQuantities(~isDefault)];
 
 isTarget = cellfun(@(voiType) isequal(voiType, 'TARGET'), cst(:, 3)) & ~cellfun(@isempty, cst(:, 6));
 targetVoxels = cellfun(@(voxels) voxels{1}, cst(isTarget, 4), 'UniformOutput', false);
 targetVoxels = vertcat(targetVoxels{:});
 
-targets = [];
-ixPrescriptions = [];
+target = [];
+ixTarget = [];
+quantityInit = '';
+isDose = false;
 
-for k = 1:numel(prescriptions)
-    prescription = prescriptions(k);
-    if ~isTarget(prescription.cstIndex) || ~any(strcmp(prescription.quantity, initQuantities))
-        continue
-    end
-    if prescription.isAutomatic
-        values = prescription.dosePerFraction;
-    else
-        values = prescription.values;
-    end
-    values = values(isfinite(values));
-    targets = [targets values]; %#ok<AGROW>
-    ixPrescriptions = [ixPrescriptions k * ones(1, numel(values))]; %#ok<AGROW>
-end
-
-if isempty(targets)
-    target = [];
-    ixTarget = [];
-    quantityInit = '';
-    isDose = false;
+if isempty(prescriptions)
     return
 end
+isTargetPrescription = reshape(isTarget([prescriptions.cstIndex]), 1, []);
 
-[target, ix] = max(targets);
-prescription = prescriptions(ixPrescriptions(ix));
-ixTarget = prescription.cstIndex;
-quantityInit = prescription.quantity;
-isDose = prescription.isAutomatic;
+for q = 1:numel(initQuantities)
+    isQuantity = isTargetPrescription & strcmp({prescriptions.quantity}, initQuantities{q});
+    for isAutomatic = [true false]
+        targets = [];
+        ixPrescriptions = [];
+        for k = find(isQuantity & [prescriptions.isAutomatic] == isAutomatic)
+            if isAutomatic
+                values = prescriptions(k).dosePerFraction;
+            else
+                values = prescriptions(k).values;
+            end
+            values = reshape(values(isfinite(values)), 1, []);
+            targets = [targets values]; %#ok<AGROW>
+            ixPrescriptions = [ixPrescriptions k * ones(1, numel(values))]; %#ok<AGROW>
+        end
+        if ~isempty(targets)
+            [target, ix] = max(targets);
+            ixTarget = prescriptions(ixPrescriptions(ix)).cstIndex;
+            quantityInit = initQuantities{q};
+            isDose = isAutomatic;
+            return
+        end
+    end
+end
 
 end
 

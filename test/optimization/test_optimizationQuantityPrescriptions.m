@@ -258,6 +258,56 @@ cstUser{1, 6}{1}.quantity = 'effect';
 assertElementsAlmostEqual(cst{1, 6}{1}.parameters{1}, effectFx);
 assertElementsAlmostEqual(wLiteral, wAutomatic);
 
+function test_initWeightsUseDefaultQuantityPrescription
+% values of different quantities are not compared for the weight
+% initialization: the dose prescription for the default quantity drives it,
+% whatever the values of the objectives on other quantities
+[~, ~, numOfFractions, dose] = helper_parameters();
+[dij, ~] = helper_dij();
+dij.ctGrid = dij.doseGrid;
+pln = struct('numOfFractions', numOfFractions, 'radiationMode', 'protons', 'bioModel', 'MCN');
+pln.propOpt = struct('quantityOpt', 'effect', 'clearUnusedVoxels', false);
+
+doseObjective = DoseObjectives.matRad_SquaredDeviation(100, dose);
+[~, ~, ~, wReference] = matRad_initOptimization(dij, helper_cst({doseObjective}), pln);
+
+bedObjective = DoseObjectives.matRad_SquaredDeviation(100, 100 * dose);
+bedObjective.quantity = 'BED';
+physObjective = DoseObjectives.matRad_SquaredOverdosing(100, 2 * dose);
+physObjective.quantity = 'physicalDose';
+[~, ~, ~, wInit] = matRad_initOptimization(dij, helper_cst({bedObjective, doseObjective, physObjective}), pln);
+assertElementsAlmostEqual(wInit, wReference);
+
+% without a prescription for the default quantity, the first dose-like
+% quantity with a target prescription is used on its own
+[~, ~, ~, wInit] = matRad_initOptimization(dij, helper_cst({bedObjective, physObjective}), pln);
+physDose = dij.physicalDose{1} * ones(dij.totalNumOfBixels, 1);
+voi = [1; 2; 3; 5];
+assertElementsAlmostEqual(wInit, 2 * dose / numOfFractions / mean(physDose(voi)) * ones(dij.totalNumOfBixels, 1));
+
+function test_initOptimizationExplicitRBExDoseWithConstantRBE
+% an explicit RBExDose objective of a constant RBE plan applies dij.RBE
+[~, ~, numOfFractions, dose] = helper_parameters();
+[dij, w] = helper_dij();
+dij = rmfield(dij, {'mAlphaDose', 'mSqrtBetaDose'});
+dij.ctGrid = dij.doseGrid;
+dij.RBE = 1.1;
+pln = struct('numOfFractions', numOfFractions, 'radiationMode', 'protons', 'bioModel', 'constRBE');
+pln.propOpt = struct('quantityOpt', 'physicalDose', 'clearUnusedVoxels', false);
+
+objective = DoseObjectives.matRad_SquaredDeviation(100, dose);
+objective.quantity = 'RBExDose';
+[dij, cst, ~, wInit, optiProb] = matRad_initOptimization(dij, helper_cst({objective}), pln);
+
+assertEqual(optiProb.BP.getQuantity('RBExDose').getCalculationPath(dij), 'constantRBE');
+optiProb.BP.compute(dij, w);
+d = optiProb.BP.GetResult();
+assertElementsAlmostEqual(d.RBExDose{1}, 1.1 * (dij.physicalDose{1} * w));
+
+% the initial weights reach the RBE weighted prescription per fraction
+rbeDose = 1.1 * (dij.physicalDose{1} * wInit);
+assertElementsAlmostEqual(mean(rbeDose(cst{1, 4}{1})), dose / numOfFractions);
+
 function [alphaX, betaX, numOfFractions, dose] = helper_parameters()
 alphaX = 0.1;
 betaX = 0.05;
