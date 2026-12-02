@@ -107,10 +107,11 @@ voi = cst{1, 4}{1};
 w = [0.7; 1.3];
 secondMoment = 0;
 expDose = zeros(numel(voi), 1);
+condScenProb = model.scenProb(:) ./ sum(model.scenProb);
 for s = 1:model.totNumScen
     d = dij.physicalDose{model.sub2scenIx(model.linearMask(s, 1), model.linearMask(s, 2), model.linearMask(s, 3))}(voi, :) * w;
-    secondMoment = secondMoment + model.scenProb(s) * (d' * d);
-    expDose = expDose + model.scenProb(s) * d;
+    secondMoment = secondMoment + condScenProb(s) * (d' * d);
+    expDose = expDose + condScenProb(s) * d;
 end
 assertElementsAlmostEqual(w' * dij.physicalDoseOmega{1, 1} * w, secondMoment - expDose' * expDose, 'relative', 1e-10);
 
