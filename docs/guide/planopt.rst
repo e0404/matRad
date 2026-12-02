@@ -31,22 +31,23 @@ The :class:`matRad_OptimizationProblem` class also enables to implement advanced
 Optimization quantities
 ^^^^^^^^^^^^^^^^^^^^^^^
 
-Each objective and constraint acts on an optimization quantity, selected by its ``quantity`` property. If it is empty, the default ``pln.propOpt.quantityOpt`` is used (or, if that is not set either, the default report quantity of the biological model). Quantities can be mixed within one plan, e.g. ``RBExDose`` objectives on the target together with an ``LETd`` objective on an organ at risk::
+Each objective and constraint acts on an optimization quantity, selected by its ``quantity`` property. If it is empty, the default ``pln.propOpt.quantityOpt`` is used (or, if that is not set either, the default report quantity of the biological model). Quantities can be mixed within one plan, e.g. ``RBExDose`` objectives on the target together with an ``LETxDose`` objective on an organ at risk::
 
    cst{1,6}{2} = DoseObjectives.matRad_SquaredOverdosing(100, 5);
-   cst{1,6}{2}.quantity = 'LETd';
+   cst{1,6}{2}.quantity = 'LETxDose';
 
 The available quantities are handle classes in :mod:`matRad.optimization.quantities`, identified by their constant ``quantityName``:
 
-- ``physicalDose``, ``LETd`` (LET times dose, ``dij.mLETDose * w``), ``alphaDose`` and ``sqrtBetaDose`` are linear in the bixel weights (:class:`matRad_DijQuantity`)
+- ``physicalDose``, ``LETxDose`` (LET times dose, ``dij.mLETDose * w``), ``alphaDose`` and ``sqrtBetaDose`` are linear in the bixel weights (:class:`matRad_DijQuantity`)
 - ``effect``, ``RBExDose``, ``BED`` and ``constantRBExDose`` are composed from those
+- ``LETd`` is the dose-averaged LET, ``LETxDose ./ physicalDose`` in voxels with dose and zero elsewhere. It does not depend on the number of fractions, so its prescription must not be scaled by the number of fractions; note that the dose parameters of all quantities are currently divided by ``pln.numOfFractions`` before the optimization
 - ``expectedDose`` (the expected physical dose over the scenario model) and ``doseVariance`` (the integral variance of the physical dose, one value per structure, a :class:`matRad_ScalarQuantity`) are used for probabilistic optimization
 
 Probabilistic optimization (robustness ``'PROB'``) is supported for the physical dose only. A PROB objective is evaluated on ``expectedDose``, and the integral variance of its structure divided by the number of voxels is added once per structure, with the penalty of the first PROB objective of that structure. PROB constraints act on the expected dose. Both quantities are accumulated over the setup and range error scenarios, so they exist once per CT scenario and are evaluated only on the nominal scenario of each CT scenario, also when other objectives use scenario based robustness such as ``'STOCH'``; with several CT scenarios (``pln.propOpt.scen4D``) a PROB objective sums over all of them. Alternatively, ``pln.propOpt.prob4D = 'all'`` (default ``'phase'``) accumulates expected dose and variance over the scenarios of all CT scenarios; they are then evaluated once, on the union of the contours of each structure over all CT scenarios. The expected dose influence and the covariance matrices (``dij.physicalDoseExp`` / ``dij.physicalDoseOmega``) are computed from the scenarios in ``pln.multScen`` by :func:`matRad_calculateProbabilisticQuantities` if they are not in the dij yet; note that each covariance matrix is a dense matrix of size number of bixels squared.
 
 A quantity lists the quantities it is computed from in ``requiredSubquantities``. :class:`matRad_BackProjection` instantiates the quantities used in the cst together with their subquantities, which are shared, so that e.g. ``effect`` is computed only once when both ``RBExDose`` and ``BED`` are optimized. Results are cached per scenario and recomputed only when the bixel weights change. New voxel-wise quantities are added by subclassing :class:`matRad_DijQuantity` (if they come straight from a dij field) or :class:`matRad_DistributionQuantity` (implementing ``computeQuantity`` and ``projectGradient``); they are discovered automatically.
 
-The example ``examples/matRad_example23_optimizationQuantities.m`` compares a physical dose proton plan with a plan that adds an ``LETd`` objective in an organ at risk, using dose and LET volume histograms. Note that dose parameters of all quantities refer to the whole treatment while the result cubes in ``resultGUI`` are per fraction.
+The example ``examples/matRad_example23_optimizationQuantities.m`` compares a physical dose proton plan with a plan that adds an ``LETxDose`` (LET times dose) objective in an organ at risk, using dose and LET volume histograms. Note that dose parameters of all quantities refer to the whole treatment while the result cubes in ``resultGUI`` are per fraction.
 
 The setup of the optimization problem (fractionation, scenario selection, quantities and initial weights) is done by :func:`matRad_initOptimization`, which :func:`matRad_fluenceOptimization` calls before running the optimizer.
 

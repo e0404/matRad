@@ -6,7 +6,7 @@ initTestSuite;
 
 function test_objectiveGradientMatchesFiniteDifferences
 robustness = {'none', 'STOCH', 'VWWC', 'VWWC_INV', 'COWC', 'OWC'};
-quantities = {'physicalDose', 'effect', 'RBExDose', 'BED', 'LETd'};
+quantities = {'physicalDose', 'effect', 'RBExDose', 'BED', 'LETxDose', 'LETd'};
 for r = robustness
     for q = quantities
         [optiProb, dij, cst, w] = helper_problem(r{1}, {q{1}, 'physicalDose'});
@@ -17,7 +17,7 @@ for r = robustness
 end
 
 function test_mixedQuantitiesInOneStructure
-[optiProb, dij, cst, w] = helper_problem('none', {'RBExDose', 'LETd'});
+[optiProb, dij, cst, w] = helper_problem('none', {'RBExDose', 'LETxDose'});
 cst{1, 6}{end + 1} = DoseObjectives.matRad_SquaredUnderdosing(5, 1);
 cst{1, 6}{end}.quantity = 'BED';
 optiProb.BP.instantiateQuantities(cst);
@@ -26,7 +26,7 @@ f = @(x) optiProb.matRad_objectiveFunction(x, dij, cst);
 assertElementsAlmostEqual(g, helper_finiteDifference(f, w), 'relative', 1e-4);
 
 function test_constraintJacobianMatchesFiniteDifferences
-for q = {'physicalDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'}
+for q = {'physicalDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose', 'LETxDose', 'LETd'}
     [optiProb, dij, cst, w] = helper_problem('none', {'physicalDose', 'physicalDose'});
     cst{1, 6}{end + 1} = DoseConstraints.matRad_MinMaxMeanDose(0, 2);
     cst{1, 6}{end}.quantity = q{1};

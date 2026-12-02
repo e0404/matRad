@@ -6,7 +6,7 @@ initTestSuite;
 
 function test_availableQuantities
 names = {matRad_OptimizationQuantity.getAvailableQuantities().quantityName};
-expected = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', ...
+expected = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', ...
             'expectedDose', 'doseVariance'};
 assertTrue(all(ismember(expected, names)));
 
@@ -18,7 +18,7 @@ function test_dijQuantityValues
 assertElementsAlmostEqual(helper_eval('physicalDose', dij, w), dij.physicalDose{1} * w);
 assertElementsAlmostEqual(helper_eval('alphaDose', dij, w), dij.mAlphaDose{1} * w);
 assertElementsAlmostEqual(helper_eval('sqrtBetaDose', dij, w), dij.mSqrtBetaDose{1} * w);
-assertElementsAlmostEqual(helper_eval('LETd', dij, w), dij.mLETDose{1} * w);
+assertElementsAlmostEqual(helper_eval('LETxDose', dij, w), dij.mLETDose{1} * w);
 
 function test_biologicalQuantityValues
 [dij, w] = helper_quantityDij(true);
@@ -66,6 +66,47 @@ dose = dij.physicalDose{1} * w;
 RBExDose = helper_eval('RBExDose', dij, w);
 assertElementsAlmostEqual(RBExDose([1 2 3 5]), dose([1 2 3 5]), 'relative', 1e-10);
 
+function test_LETdIsDoseAveragedLET
+% LETxDose ./ physicalDose, exactly zero in voxels without dose (voxel 4)
+[dij, w] = helper_quantityDij(true);
+dose = dij.physicalDose{1} * w;
+LETxDose = dij.mLETDose{1} * w;
+LETd = helper_eval('LETd', dij, w);
+assertEqual(dose(4), 0);
+assertEqual(LETd(4), 0);
+assertTrue(all(isfinite(LETd)));
+ix = dose > 0;
+assertElementsAlmostEqual(LETd(ix), LETxDose(ix) ./ dose(ix));
+assertTrue(all(LETd(ix) > 1) && all(LETd(ix) < 4));
+% independent of the weight scale, unlike LETxDose
+assertElementsAlmostEqual(helper_eval('LETd', dij, 3 * w), LETd);
+assertElementsAlmostEqual(helper_eval('LETxDose', dij, 3 * w), 3 * LETxDose);
+
+function test_LETdGradientWithZeroDoseVoxels
+% no dose at all (w = 0) and a voxel without dose: finite, zero gradient
+[dij, w] = helper_quantityDij(true);
+quantity = helper_quantity('LETd');
+c = ones(dij.doseGrid.numOfVoxels, 1);
+assertEqual(quantity.getResult(dij, zeros(size(w)), 1), zeros(dij.doseGrid.numOfVoxels, 1));
+assertEqual(full(quantity.projectGradient(dij, c, zeros(size(w)), 1)), zeros(size(w)));
+
+% the gradient wrt the voxel without dose does not contribute
+e4 = zeros(dij.doseGrid.numOfVoxels, 1);
+e4(4) = 1;
+assertEqual(full(quantity.projectGradient(dij, e4, w, 1)), zeros(size(w)));
+grad = quantity.projectGradient(dij, c + 5 * e4, w, 1);
+assertTrue(all(isfinite(grad)));
+assertElementsAlmostEqual(grad, quantity.projectGradient(dij, c, w, 1));
+
+% sparse matrix gradient as passed by the constraint Jacobian
+C = sparse([1 0; 0 2; 1 1; 4 4; 3 0]);
+J = quantity.projectGradient(dij, C, w, 1);
+assertEqual(size(J), [dij.totalNumOfBixels 2]);
+for k = 1:2
+    f = @(x) full(C(:, k))' * helper_evalInstance(quantity, dij, x);
+    assertElementsAlmostEqual(full(J(:, k)), helper_finiteDifference(f, w), 'relative', 1e-5);
+end
+
 function test_effectWithoutAlphaBetaDij
 % the fallback uses the physical dose, dij.RBE (set in the helper) is ignored
 [dij, w] = helper_quantityDij(false);
@@ -78,7 +119,7 @@ for withAlphaBetaDij = [true false]
     [dij, w] = helper_quantityDij(withAlphaBetaDij);
     names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'};
     if withAlphaBetaDij
-        names{end + 1} = 'LETd';
+        names = [names {'LETxDose', 'LETd'}];
     end
     c = (1:dij.doseGrid.numOfVoxels)' / dij.doseGrid.numOfVoxels;
     for name = names
@@ -173,11 +214,11 @@ assertElementsAlmostEqual(obj.parameters{1}, 2);
 
 function test_quantityStructRoundTrip
 obj = DoseObjectives.matRad_SquaredOverdosing(1, 2);
-obj.quantity = 'LETd';
+obj.quantity = 'LETxDose';
 s = struct(obj);
-assertEqual(s.quantity, 'LETd');
+assertEqual(s.quantity, 'LETxDose');
 obj2 = matRad_DoseOptimizationFunction.createInstanceFromStruct(s);
-assertEqual(obj2.quantity, 'LETd');
+assertEqual(obj2.quantity, 'LETxDose');
 
 function test_deprecatedProjectionsSetDefaultQuantity
 assertEqual(matRad_DoseProjection().defaultQuantity, 'physicalDose');
@@ -198,11 +239,11 @@ assertElementsAlmostEqual(quantity.projectGradient(dij, fGrad, w, 1), helper_fin
 function test_backProjectionWithoutCstUsesDefaultQuantity
 [dij, w] = helper_quantityDij(true);
 bp = matRad_BackProjection();
-bp.defaultQuantity = 'LETd';
+bp.defaultQuantity = 'LETxDose';
 bp.compute(dij, w);
 d = bp.GetResult();
-assertEqual(fieldnames(d), {'LETd'});
-assertElementsAlmostEqual(d.LETd{1}, dij.mLETDose{1} * w);
+assertEqual(fieldnames(d), {'LETxDose'});
+assertElementsAlmostEqual(d.LETxDose{1}, dij.mLETDose{1} * w);
 
 function test_expectedDoseAndDoseVariance
 [dij, w] = helper_probabilisticDij();
@@ -263,7 +304,8 @@ dij.physicalDose = {sparse([1 0 0.5; 0.2 1 0; 0 0.3 1; 0 0 0; 0.5 0.5 0.5])};
 if withAlphaBetaDij
     dij.mAlphaDose = {dij.physicalDose{1} .* 0.3};
     dij.mSqrtBetaDose = {dij.physicalDose{1} .* sqrt(0.04)};
-    dij.mLETDose = {dij.physicalDose{1} .* 2};
+    % LET varies per bixel so that the dose-averaged LET depends on the weights
+    dij.mLETDose = {dij.physicalDose{1} * diag([2 3 1.5])};
 end
 dij.ax = {[0.1; 0.2; 0.3; 0; 0.1]};
 dij.bx = {[0.05; 0.05; 0.03; 0; 0.02]};

@@ -23,9 +23,20 @@ initTestSuite;
 
 function test_missingDijFieldFails
 [dij, w] = helper_dij();
-quantity = helper_quantity('LETd');
+quantity = helper_quantity('LETxDose');
 assertExceptionThrown(@() quantity.computeQuantity(dij, w, 1), 'matRad:Error');
 assertExceptionThrown(@() quantity.projectGradient(dij, ones(dij.doseGrid.numOfVoxels, 1), w, 1), 'matRad:Error');
+
+function test_LETdNeedsLETDoseInfluence
+[dij, w] = helper_dij();
+quantity = helper_quantity('LETd');
+assertExceptionThrown(@() quantity.computeQuantity(dij, w, 1), 'matRad:Error');
+
+function test_LETdInstantiatesSubquantities
+bp = matRad_BackProjection();
+bp.instantiateQuantities(helper_cst('LETd'));
+assertEqual(bp.optimizationQuantities, {'LETd'});
+assertEqual(sort(fieldnames(bp.quantities)), sort({'LETd'; 'LETxDose'; 'physicalDose'}));
 
 function test_emptyScenarioGivesEmptyResult
 [dij, w] = helper_dij();
@@ -51,7 +62,7 @@ dij.mAlphaDose = {0.3 * dij.physicalDose{1}};
 dij.mSqrtBetaDose = {0.2 * dij.physicalDose{1}};
 dij.mLETDose = {2 * dij.physicalDose{1}};
 cst = helper_cst('physicalDose');
-for name = {'physicalDose', 'LETd', 'alphaDose', 'sqrtBetaDose'}
+for name = {'physicalDose', 'LETxDose', 'alphaDose', 'sqrtBetaDose'}
     assertEqual(helper_quantity(name{1}).prepareDij(dij, cst), dij);
 end
 
@@ -74,7 +85,7 @@ effect = bp.getQuantity('effect').getResult(dij, w, 1);
 assertElementsAlmostEqual(effect(voi), cst{1, 5}.alphaX * dose(voi) + cst{1, 5}.betaX * dose(voi).^2);
 
 function test_physicalQuantitiesKeepDoseParameters
-for name = {'physicalDose', 'LETd', 'constantRBExDose', 'expectedDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'constantRBExDose', 'expectedDose'}
     objective = DoseObjectives.matRad_SquaredOverdosing(1, 2);
     objective = helper_quantity(name{1}).setBiologicalDosePrescriptions(objective, 0.1, 0.05);
     assertEqual(objective.parameters{1}, 2);
@@ -83,7 +94,7 @@ end
 function test_resultSizes
 [dij, ~] = helper_dij();
 dij.physicalDoseOmega = cell(4, 1);
-for name = {'physicalDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', 'expectedDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', 'expectedDose'}
     assertEqual(helper_quantity(name{1}).getResultSize(dij), dij.doseGrid.numOfVoxels);
 end
 assertEqual(helper_quantity('doseVariance').getResultSize(dij), 4);
@@ -93,9 +104,9 @@ bp = matRad_BackProjection();
 bp.instantiateQuantities(helper_cst('RBExDose'));
 effect = bp.quantities.effect;
 
-bp.instantiateQuantities(helper_cst('LETd'));
-assertEqual(fieldnames(bp.quantities), {'LETd'});
-assertEqual(bp.optimizationQuantities, {'LETd'});
+bp.instantiateQuantities(helper_cst('LETxDose'));
+assertEqual(fieldnames(bp.quantities), {'LETxDose'});
+assertEqual(bp.optimizationQuantities, {'LETxDose'});
 
 bp.instantiateQuantities(helper_cst('RBExDose'));
 % a new effect instance: a result computed with the old one does not fill
@@ -109,14 +120,14 @@ assertTrue(isempty(bp.quantities.effect.wCache));
 assertTrue(isempty(bp.quantities.RBExDose.subQuantities.effect.wCache));
 
 function test_quantityInObjectiveAndConstraintIsShared
-cst = helper_cst('LETd');
+cst = helper_cst('LETxDose');
 cst{1, 6}{end + 1} = DoseConstraints.matRad_MinMaxMeanDose(0, 5);
-cst{1, 6}{end}.quantity = 'LETd';
+cst{1, 6}{end}.quantity = 'LETxDose';
 bp = matRad_BackProjection();
 bp.instantiateQuantities(cst);
-assertEqual(bp.optimizationQuantities, {'LETd'});
-assertEqual(bp.constraintQuantities, {'LETd'});
-assertEqual(fieldnames(bp.quantities), {'LETd'});
+assertEqual(bp.optimizationQuantities, {'LETxDose'});
+assertEqual(bp.constraintQuantities, {'LETxDose'});
+assertEqual(fieldnames(bp.quantities), {'LETxDose'});
 
 function test_emptyQuantityUsesDefaultQuantity
 cst = helper_cst('');
