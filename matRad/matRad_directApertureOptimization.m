@@ -120,8 +120,11 @@ if preconditioner
     matRad_cfg.dispInfo('DAO: Jacobi preconditioner active, dij scale factor %.4g\n', dij.scaleFactor);
 end
 
-% Use Dose Projection only
-backProjection = matRad_DoseProjection();
+% Use physical dose for objectives / constraints without explicit quantity
+backProjection = matRad_BackProjection();
+backProjection.defaultQuantity = 'physicalDose';
+backProjection.instantiateQuantities(cst);
+dij = backProjection.prepareDij(dij, cst);
 
 % the VMAT/DAO mode choice is made exactly once here; everything below
 % dispatches polymorphically through the optiProb instance
