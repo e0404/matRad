@@ -28,8 +28,8 @@ classdef matRad_LETd < matRad_DistributionQuantity
     methods
 
         function LETd = computeQuantity(this, dij, w, scen)
-            LETxDose = this.subQuantities.LETxDose.getResult(dij, w, scen);
-            dose = this.subQuantities.physicalDose.getResult(dij, w, scen);
+            LETxDose = this.getSubResult('LETxDose', dij, w, scen);
+            dose = this.getSubResult('physicalDose', dij, w, scen);
             ix = dose > 0;
 
             LETd = zeros(dij.doseGrid.numOfVoxels, 1);
@@ -38,8 +38,8 @@ classdef matRad_LETd < matRad_DistributionQuantity
 
         function wGrad = projectGradient(this, dij, fGrad, w, scen)
             % quotient rule, zero in voxels without dose
-            LETxDose = this.subQuantities.LETxDose.getResult(dij, w, scen);
-            dose = this.subQuantities.physicalDose.getResult(dij, w, scen);
+            LETxDose = this.getSubResult('LETxDose', dij, w, scen);
+            dose = this.getSubResult('physicalDose', dij, w, scen);
             ix = dose > 0;
 
             dLETd_dLETxDose = zeros(dij.doseGrid.numOfVoxels, 1);

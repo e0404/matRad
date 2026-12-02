@@ -10,7 +10,7 @@ test_functions = localfunctions();
 initTestSuite;
 
 function test_fractionExponents
-exponents = struct('physicalDose', 1, 'RBExDose', 1, 'constantRBExDose', 1, 'effect', 1, 'alphaDose', 1, ...
+exponents = struct('physicalDose', 1, 'RBExDose', 1, 'effect', 1, 'alphaDose', 1, ...
                    'BED', 1, 'LETxDose', 1, 'expectedDose', 1, 'sqrtBetaDose', 0.5, 'LETd', 0, 'doseVariance', 2);
 bp = matRad_BackProjection();
 for name = fieldnames(exponents)'
@@ -38,11 +38,18 @@ assertEqual(cst{1, 6}{1}.quantity, 'BED');
 
 function test_automaticDosePrescriptions
 [~, ~, numOfFractions, dose] = helper_parameters();
-for name = {'physicalDose', 'RBExDose', 'constantRBExDose'}
+for name = {'physicalDose', 'RBExDose'}
     cst = helper_prepare(name{1}, '', dose, numOfFractions);
     assertEqual(cst{1, 6}{1}.parameters{1}, dose / numOfFractions);
     assertEqual(cst{1, 6}{1}.quantity, name{1});
 end
+% the deprecated name resolves to RBExDose, as default and as literal quantity
+cst = helper_prepare('constantRBExDose', '', dose, numOfFractions);
+assertEqual(cst{1, 6}{1}.parameters{1}, dose / numOfFractions);
+assertEqual(cst{1, 6}{1}.quantity, 'RBExDose');
+cst = helper_prepare('physicalDose', 'constantRBExDose', dose, numOfFractions);
+assertEqual(cst{1, 6}{1}.parameters{1}, dose / numOfFractions);
+assertEqual(cst{1, 6}{1}.quantity, 'RBExDose');
 
 function test_literalPrescriptions
 % no biological conversion, fractionation with the rule of the quantity

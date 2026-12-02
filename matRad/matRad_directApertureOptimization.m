@@ -125,7 +125,8 @@ if preconditioner
 end
 
 % Instantiate the quantities found in the cst and prepare the dij for them
-backProjection.instantiateQuantities(cst);
+backProjection.setBiologicalModel(pln.bioModel);
+backProjection.instantiateQuantities(cst, dij);
 dij = backProjection.prepareDij(dij, cst);
 
 % the VMAT/DAO mode choice is made exactly once here; everything below

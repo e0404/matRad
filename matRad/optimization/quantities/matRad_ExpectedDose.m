@@ -41,14 +41,6 @@ classdef matRad_ExpectedDose < matRad_DijQuantity
             d = getResult@matRad_DijQuantity(this, dij, w, this.getProbabilisticIndex(dij, scen));
         end
 
-        function d = computeQuantity(this, dij, w, scen)
-            d = computeQuantity@matRad_DijQuantity(this, dij, this.getScaleFactor(dij) * w, scen);
-        end
-
-        function wGrad = projectGradient(this, dij, fGrad, w, scen)
-            wGrad = this.getScaleFactor(dij) * projectGradient@matRad_DijQuantity(this, dij, fGrad, w, scen);
-        end
-
         function dij = prepareDij(~, dij, cst, pln)
             if nargin < 4
                 pln = [];

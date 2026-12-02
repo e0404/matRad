@@ -4,6 +4,7 @@ classdef matRad_BackProjection < handle
 %
 % prepareCst resolves the quantity and the prescription of every dose
 % objective / constraint once, before the optimization:
+%
 %   - without quantity (automatic) the dose parameters are a dose
 %     prescription for the whole treatment. They are divided by the number of
 %     fractions and then converted to defaultQuantity with the alphaX / betaX
@@ -11,7 +12,15 @@ classdef matRad_BackProjection < handle
 %   - with an explicit quantity the dose parameters are values of that
 %     quantity for the whole treatment. They are not converted and divided
 %     by numOfFractions^p, with the fractionExponent p of the quantity
+%
 % The optimization problem evaluates the prepared functions as they are.
+%
+% instantiateQuantities(cst, dij) creates one shared instance of every
+% quantity used in the cst and of the subquantities they need for the given
+% dij (matRad_OptimizationQuantity.getRequiredSubquantities). Without dij all
+% possible subquantities are instantiated. Deprecated quantity names
+% ('constantRBExDose') are accepted wherever a quantity name is and replaced
+% by their successor with a deprecation warning.
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
@@ -34,6 +43,11 @@ classdef matRad_BackProjection < handle
         wGrad                           % objective gradient wrt w, summed over scenarios
     end
 
+    properties (SetAccess = protected)
+        rootQuantities = {}             % quantityNames requested directly (not only as subquantity)
+        quantityProperties = struct()   % quantityName -> struct of property values assigned to the instance, see setQuantityProperties
+    end
+
     properties
         defaultQuantity = 'physicalDose' % used for objectives / constraints without quantity
         scenarios    = 1        %Scenario indices to evaluate (used for 4D & robust/stochastic optimization)
@@ -45,6 +59,47 @@ classdef matRad_BackProjection < handle
         function obj = matRad_BackProjection()
             obj.d = struct();
             obj.wGrad = [];
+        end
+
+        function set.defaultQuantity(this, quantityName)
+            this.defaultQuantity = this.resolveQuantityName(quantityName);
+        end
+
+        function quantityName = resolveQuantityName(this, quantityName)
+            % replaces a deprecated quantity name by its successor (with a
+            % deprecation warning) and configures the successor to reproduce
+            % it, see matRad_OptimizationQuantity.resolveQuantityName
+            [quantityName, properties] = matRad_OptimizationQuantity.resolveQuantityName(quantityName);
+            if ~isempty(fieldnames(properties))
+                this.setQuantityProperties(quantityName, properties);
+            end
+        end
+
+        function setQuantityProperties(this, quantityName, properties)
+            % property values assigned to the instance of a quantity, now if
+            % it exists and whenever it is instantiated. Set them before
+            % instantiateQuantities if they change the required subquantities.
+            % call: setQuantityProperties('RBExDose', struct('calculationPath', 'constantRBE'))
+            if ~isfield(this.quantityProperties, quantityName)
+                this.quantityProperties.(quantityName) = struct();
+            end
+            for name = fieldnames(properties)'
+                this.quantityProperties.(quantityName).(name{1}) = properties.(name{1});
+            end
+            if isfield(this.quantities, quantityName)
+                this.assignQuantityProperties(this.quantities.(quantityName));
+            end
+        end
+
+        function setBiologicalModel(this, bioModel)
+            % configures the quantities for the biological model of the plan:
+            % with a constant RBE model, RBExDose is RBE .* physicalDose also
+            % if the dij holds the dose influence of an LQ model, for
+            % objectives / constraints with and without explicit quantity
+            % call: setBiologicalModel(pln.bioModel)
+            if isa(bioModel, 'matRad_ConstantRBE')
+                this.setQuantityProperties('RBExDose', struct('calculationPath', 'constantRBE'));
+            end
         end
 
         function [cst, prescriptions] = prepareCst(this, cst, numOfFractions)
@@ -87,50 +142,65 @@ classdef matRad_BackProjection < handle
             end
         end
 
-        function instantiateQuantities(this, cst)
-            this.quantities = struct();
+        function instantiateQuantities(this, cst, dij)
+            % instantiates the quantities used by the objectives and
+            % constraints in cst, replacing all existing instances. With the
+            % dij used for the optimization only the subquantities needed
+            % for this dij are instantiated, without it all possible ones.
+            % call:
+            %   instantiateQuantities(cst, dij)
+            %   instantiateQuantities(cst)
+            if nargin < 3
+                dij = [];
+            end
             optNames = {};
             constrNames = {};
             for i = 1:size(cst, 1)
                 for j = 1:numel(cst{i, 6})
                     optiFunc = cst{i, 6}{j};
                     if isa(optiFunc, 'DoseObjectives.matRad_DoseObjective')
-                        optNames{end + 1} = this.getEvaluatedQuantityName(optiFunc);
+                        optNames{end + 1} = this.getEvaluatedQuantityName(optiFunc); %#ok<AGROW>
                         if strcmp(optiFunc.robustness, 'PROB')
-                            optNames{end + 1} = 'doseVariance';
+                            optNames{end + 1} = 'doseVariance'; %#ok<AGROW>
                         end
                     elseif isa(optiFunc, 'DoseConstraints.matRad_DoseConstraint')
-                        constrNames{end + 1} = this.getEvaluatedQuantityName(optiFunc);
+                        constrNames{end + 1} = this.getEvaluatedQuantityName(optiFunc); %#ok<AGROW>
                     end
                 end
             end
             this.optimizationQuantities = unique(optNames);
             this.constraintQuantities = unique(constrNames);
 
-            cellfun(@(name) this.addQuantity(name), [this.optimizationQuantities this.constraintQuantities], 'UniformOutput', false);
+            % all names (and deprecated names) of the cst are known: start
+            % over with new instances
+            this.quantities = struct();
+            this.rootQuantities = {};
+            cellfun(@(name) this.addQuantity(name, dij), [this.optimizationQuantities this.constraintQuantities], 'UniformOutput', false);
         end
 
-        function quantity = addQuantity(this, quantityName)
-            % Instantiates a quantity and its required subquantities
-            if ~isfield(this.quantities, quantityName)
-                quantity = matRad_OptimizationQuantity.create(quantityName);
-                if ~isa(quantity, 'matRad_DistributionQuantity') && ~isa(quantity, 'matRad_ScalarQuantity')
-                    matRad_cfg = MatRad_Config.instance();
-                    matRad_cfg.dispError('Only distribution and scalar quantities are supported, ''%s'' is not!', quantityName);
-                end
-                for sub = quantity.requiredSubquantities
-                    quantity.subQuantities.(sub{1}) = this.addQuantity(sub{1});
-                end
-                this.quantities.(quantityName) = quantity;
+        function quantity = addQuantity(this, quantityName, dij)
+            % Returns the instance of a quantity. If it does not exist yet,
+            % it is instantiated together with its required subquantities:
+            % the ones needed for the dij, or all possible ones without dij.
+            % call:
+            %   quantity = addQuantity(quantityName)
+            %   quantity = addQuantity(quantityName, dij)
+            if nargin < 3
+                dij = [];
             end
-            quantity = this.quantities.(quantityName);
+            quantityName = this.resolveQuantityName(quantityName);
+            quantity = this.createQuantity(quantityName, dij, {});
+            if ~any(strcmp(quantityName, this.rootQuantities))
+                this.rootQuantities{end + 1} = quantityName;
+            end
         end
 
         function quantityName = getQuantityName(this, optiFunc)
             % quantity requested by the objective / constraint
-            quantityName = optiFunc.quantity;
-            if isempty(quantityName)
+            if isempty(optiFunc.quantity)
                 quantityName = this.defaultQuantity;
+            else
+                quantityName = this.resolveQuantityName(optiFunc.quantity);
             end
         end
 
@@ -166,8 +236,25 @@ classdef matRad_BackProjection < handle
             if nargin < 4
                 pln = [];
             end
-            for name = fieldnames(this.quantities)'
+            for name = this.getRequiredQuantityNames(dij)
                 dij = this.quantities.(name{1}).prepareDij(dij, cst, pln);
+            end
+        end
+
+        function names = getRequiredQuantityNames(this, dij)
+            % names of the instantiated quantities needed for the given dij:
+            % the quantities requested directly and the subquantities they
+            % select for this dij
+            % call: names = getRequiredQuantityNames(dij)
+            names = {};
+            candidates = this.rootQuantities;
+            while ~isempty(candidates)
+                name = candidates{1};
+                candidates(1) = [];
+                if isfield(this.quantities, name) && ~any(strcmp(name, names))
+                    names{end + 1} = name; %#ok<AGROW>
+                    candidates = [candidates reshape(this.quantities.(name).getRequiredSubquantities(dij), 1, [])]; %#ok<AGROW>
+                end
             end
         end
 
@@ -258,6 +345,42 @@ classdef matRad_BackProjection < handle
     end
 
     methods (Access = protected)
+
+        function quantity = createQuantity(this, quantityName, dij, dependents)
+            % instance of a quantity, created with its subquantities if it
+            % does not exist. dependents: names of the quantities that are
+            % being instantiated and need this one, to detect cycles
+            if isfield(this.quantities, quantityName)
+                quantity = this.quantities.(quantityName);
+                return
+            end
+            matRad_cfg = MatRad_Config.instance();
+            if any(strcmp(quantityName, dependents))
+                matRad_cfg.dispError('Cyclic dependency between optimization quantities: %s!', strjoin([dependents {quantityName}], ' -> '));
+            end
+
+            quantity = matRad_OptimizationQuantity.create(quantityName);
+            if ~isa(quantity, 'matRad_DistributionQuantity') && ~isa(quantity, 'matRad_ScalarQuantity')
+                matRad_cfg.dispError('Only distribution and scalar quantities are supported, ''%s'' is not!', quantityName);
+            end
+            this.assignQuantityProperties(quantity);
+
+            for sub = reshape(quantity.getRequiredSubquantities(dij), 1, [])
+                quantity.subQuantities.(sub{1}) = this.createQuantity(this.resolveQuantityName(sub{1}), dij, [dependents {quantityName}]);
+            end
+            this.quantities.(quantityName) = quantity;
+        end
+
+        function assignQuantityProperties(this, quantity)
+            % assigns the property values set with setQuantityProperties
+            if isfield(this.quantityProperties, quantity.quantityName)
+                properties = this.quantityProperties.(quantity.quantityName);
+                for name = fieldnames(properties)'
+                    quantity.(name{1}) = properties.(name{1});
+                end
+            end
+        end
+
         function [optiFunc, prescription] = resolvePrescription(this, optiFunc, tissue, numOfFractions)
             % resolves quantity and dose parameters of one dose objective /
             % constraint of a structure with the tissue parameters cst{i,5}

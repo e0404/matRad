@@ -6,9 +6,11 @@ initTestSuite;
 
 function test_availableQuantities
 names = {matRad_OptimizationQuantity.getAvailableQuantities().quantityName};
-expected = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', ...
+expected = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', ...
             'expectedDose', 'doseVariance'};
 assertTrue(all(ismember(expected, names)));
+% deprecated name, only accepted as an alias of RBExDose
+assertFalse(any(strcmp(names, 'constantRBExDose')));
 
 function test_unknownQuantityFails
 assertExceptionThrown(@() matRad_OptimizationQuantity.create('notAQuantity'), 'matRad:Error');
@@ -33,7 +35,11 @@ RBExDose(ix) = sqrt(effect(ix) ./ dij.bx{1}(ix) + dij.gamma{1}(ix).^2) - dij.gam
 assertElementsAlmostEqual(helper_eval('RBExDose', dij, w), RBExDose);
 % dij.gamma is not needed
 assertElementsAlmostEqual(helper_eval('RBExDose', rmfield(dij, 'gamma'), w), RBExDose);
-assertElementsAlmostEqual(helper_eval('constantRBExDose', dij, w), dij.RBE * dij.physicalDose{1} * w);
+% the dij holds LQ dose influence and a constant RBE: the constant RBE is
+% used on request only
+quantity = helper_quantity('RBExDose');
+quantity.calculationPath = 'constantRBE';
+assertElementsAlmostEqual(quantity.getResult(dij, w, 1), dij.RBE * dij.physicalDose{1} * w);
 
 function test_RBExDoseWithoutBeta
 % voxels with bx == 0 and ax > 0: RBExDose = effect / ax. Voxels without
@@ -45,9 +51,10 @@ dij.bx = {[0.05; 0; 0; 0; 0]};
 dij.ixDose = {dij.bx{1} ~= 0};
 dose = dij.physicalDose{1} * w;
 quantity = helper_quantity('RBExDose');
+quantity.calculationPath = 'LQ';
 RBExDose = quantity.getResult(dij, w, 1);
 assertTrue(all(isfinite(RBExDose)));
-% the fallback effect is ax .* dose + bx .* dose.^2, so RBExDose is the dose
+% the effect from the tissue parameters is ax .* dose + bx .* dose.^2, so RBExDose is the dose
 assertElementsAlmostEqual(RBExDose(1:3), dose(1:3));
 assertEqual(RBExDose(4:5), [0; 0]);
 
@@ -63,7 +70,9 @@ function test_RBExDoseIsStableForSmallBeta
 dij.bx = {[1e-18; 1e-18; 1e-18; 0; 1e-18]};
 dij.ixDose = {dij.bx{1} ~= 0};
 dose = dij.physicalDose{1} * w;
-RBExDose = helper_eval('RBExDose', dij, w);
+quantity = helper_quantity('RBExDose');
+quantity.calculationPath = 'LQ';
+RBExDose = quantity.getResult(dij, w, 1);
 assertElementsAlmostEqual(RBExDose([1 2 3 5]), dose([1 2 3 5]), 'relative', 1e-10);
 
 function test_LETdIsDoseAveragedLET
@@ -117,7 +126,8 @@ assertElementsAlmostEqual(helper_eval('effect', dij, w), effect);
 function test_gradientsMatchFiniteDifferences
 for withAlphaBetaDij = [true false]
     [dij, w] = helper_quantityDij(withAlphaBetaDij);
-    names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'};
+    % RBExDose: LQ inversion with, constant RBE without alpha / beta dose influence
+    names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED'};
     if withAlphaBetaDij
         names = [names {'LETxDose', 'LETd'}];
     end
@@ -134,7 +144,7 @@ function test_matrixGradientEqualsColumnwiseGradient
 % sparse (as passed by the constraint Jacobian) and full matrix gradients,
 % with and without the alpha / sqrt(beta) dose influence, scalar and voxel-wise RBE
 C = sparse([1 0; 0 2; 1 1; 0 0; 3 0]);
-names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'};
+names = {'physicalDose', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED'};
 for withAlphaBetaDij = [true false]
     for voxelWiseRBE = [false true]
         [dij, w] = helper_quantityDij(withAlphaBetaDij);
@@ -222,7 +232,9 @@ assertEqual(obj2.quantity, 'LETxDose');
 
 function test_deprecatedProjectionsSetDefaultQuantity
 assertEqual(matRad_DoseProjection().defaultQuantity, 'physicalDose');
-assertEqual(matRad_ConstantRBEProjection().defaultQuantity, 'constantRBExDose');
+bp = matRad_ConstantRBEProjection();
+assertEqual(bp.defaultQuantity, 'RBExDose');
+assertEqual(bp.getQuantity('RBExDose').calculationPath, 'constantRBE');
 assertEqual(matRad_EffectProjection().defaultQuantity, 'effect');
 assertEqual(matRad_VariableRBEProjection().defaultQuantity, 'RBExDose');
 assertEqual(matRad_BEDProjection().defaultQuantity, 'BED');

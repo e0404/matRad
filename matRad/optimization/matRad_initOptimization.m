@@ -57,6 +57,8 @@ end
 [pln, defaultQuantity] = matRad_getDefaultQuantity(pln);
 backProjection = matRad_BackProjection();
 backProjection.defaultQuantity = defaultQuantity;
+% RBExDose chooses its computation from the dij, a constant RBE model wins
+backProjection.setBiologicalModel(pln.bioModel);
 [cst, prescriptions] = backProjection.prepareCst(cst, pln.numOfFractions);
 
 % resizing cst to dose cube resolution
@@ -82,7 +84,7 @@ end
 [scen4D, ixInitScen] = matRad_getCtScenarios(dij, pln);
 
 % Instantiate the quantities found in the cst and prepare the dij for them
-backProjection.instantiateQuantities(cst);
+backProjection.instantiateQuantities(cst, dij);
 dij = backProjection.prepareDij(dij, cst, pln);
 
 % calculate initial beam intensities wInit
@@ -180,13 +182,12 @@ if ~isfield(pln.propOpt, 'quantityOpt') || isempty(pln.propOpt.quantityOpt)
     matRad_cfg.dispWarning('quantityOpt was not provided, using quantity suggested by biological model: %s', pln.propOpt.quantityOpt);
 end
 
+% deprecated quantity names are replaced by the back projection
 defaultQuantity = pln.propOpt.quantityOpt;
-if strcmp(defaultQuantity, 'RBExDose') && isa(pln.bioModel, 'matRad_ConstantRBE')
-    defaultQuantity = 'constantRBExDose';
-end
+deprecatedQuantities = {'constantRBExDose'};
 
 availableQuantities = matRad_OptimizationQuantity.getAvailableQuantities();
-if ~any(strcmp({availableQuantities.quantityName}, defaultQuantity))
+if ~any(strcmp([{availableQuantities.quantityName} deprecatedQuantities], defaultQuantity))
     matRad_cfg.dispWarning('Did not recognize optimization quantity ''%s''! Using physical dose optimization!', defaultQuantity);
     defaultQuantity = 'physicalDose';
 end
@@ -321,8 +322,13 @@ end
 
 doseTmp = dij.physicalDose{ixInitScen} * wOnes;
 
+% RBExDose is initialized according to the computation it uses for this dij
+if strcmp(quantityInit, 'RBExDose') && strcmp(backProjection.getQuantity('RBExDose').getCalculationPath(dij), 'constantRBE')
+    quantityInit = 'RBExDose with constant RBE';
+end
+
 switch quantityInit
-    case 'constantRBExDose'
+    case 'RBExDose with constant RBE'
         rbeDoseTmp = dij.RBE .* doseTmp;
         bixelWeight = doseTarget / mean(rbeDoseTmp(targetVoxels));
         wInit = wOnes * bixelWeight;
@@ -383,7 +389,7 @@ function [target, targetVoxels, ixTarget, quantityInit, isDose] = matRad_getMaxT
 % quantity the value of that quantity (isDose = false).
 
 % quantities whose prescriptions are used for the weight scaling
-initQuantities = {'physicalDose', 'constantRBExDose', 'RBExDose', 'effect', 'BED'};
+initQuantities = {'physicalDose', 'RBExDose', 'effect', 'BED'};
 
 isTarget = cellfun(@(voiType) isequal(voiType, 'TARGET'), cst(:, 3)) & ~cellfun(@isempty, cst(:, 6));
 targetVoxels = cellfun(@(voxels) voxels{1}, cst(isTarget, 4), 'UniformOutput', false);
@@ -430,7 +436,7 @@ function matRad_checkBiologicalPrescriptions(cst, prescriptions)
 
 matRad_cfg = MatRad_Config.instance();
 
-doseQuantities = {'physicalDose', 'constantRBExDose', 'RBExDose'};
+doseQuantities = {'physicalDose', 'RBExDose'};
 
 for k = 1:numel(prescriptions)
     prescription = prescriptions(k);

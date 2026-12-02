@@ -45,7 +45,8 @@ quantity = helper_quantity('physicalDose');
 assertTrue(isempty(quantity.computeQuantity(dij, w, 2)));
 assertTrue(isempty(quantity.projectGradient(dij, ones(dij.doseGrid.numOfVoxels, 1), w, 2)));
 
-function test_constantRBExDoseDefaultsToRBE11
+function test_deprecatedConstantRBExDoseDefaultsToRBE11
+% the deprecated quantity name keeps its default RBE for a dij without dij.RBE
 [dij, w] = helper_dij();
 quantity = helper_quantity('constantRBExDose');
 dijPrepared = quantity.prepareDij(dij, helper_cst('constantRBExDose'));
@@ -70,7 +71,7 @@ function test_biologicalQuantitiesPrepareTissueParameters
 % ax / bx are added from the alphaX / betaX of the cst
 [dij, w] = helper_dij();
 bp = matRad_BackProjection();
-cst = helper_cst('RBExDose');
+cst = helper_cst('BED');
 bp.instantiateQuantities(cst);
 dij = bp.prepareDij(dij, cst);
 assertTrue(all(isfield(dij, {'ax', 'bx', 'ixDose'})));
@@ -85,7 +86,7 @@ effect = bp.getQuantity('effect').getResult(dij, w, 1);
 assertElementsAlmostEqual(effect(voi), cst{1, 5}.alphaX * dose(voi) + cst{1, 5}.betaX * dose(voi).^2);
 
 function test_physicalQuantitiesKeepDoseParameters
-for name = {'physicalDose', 'LETxDose', 'LETd', 'constantRBExDose', 'expectedDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'RBExDose', 'expectedDose'}
     objective = DoseObjectives.matRad_SquaredOverdosing(1, 2);
     objective = helper_quantity(name{1}).setBiologicalDosePrescriptions(objective, 0.1, 0.05);
     assertEqual(objective.parameters{1}, 2);
@@ -94,7 +95,7 @@ end
 function test_resultSizes
 [dij, ~] = helper_dij();
 dij.physicalDoseOmega = cell(4, 1);
-for name = {'physicalDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', 'constantRBExDose', 'expectedDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'effect', 'RBExDose', 'BED', 'expectedDose'}
     assertEqual(helper_quantity(name{1}).getResultSize(dij), dij.doseGrid.numOfVoxels);
 end
 assertEqual(helper_quantity('doseVariance').getResultSize(dij), 4);
