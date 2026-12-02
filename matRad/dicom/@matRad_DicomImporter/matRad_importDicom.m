@@ -108,7 +108,7 @@ obj.importRtss.yDir = obj.ct.dicomInfo.ImageOrientationPatient(4:6); % lps: [0;1
 
 
 if ~(obj.importRtss.xDir(1) == 1 && obj.importRtss.xDir(2) == 0 && obj.importRtss.xDir(3) == 0)
-     matRad_cfg.dispInfo('\nNonstandard image orientation: tring to Mirror RTSS x-direction...')
+     matRad_cfg.dispInfo('\nNonstandard image orientation: trying to Mirror RTSS x-direction...')
 end
 
 if ~(obj.importRtss.yDir(1) == 0 && obj.importRtss.yDir(2) == 1 && obj.importRtss.yDir(3) == 0)
@@ -152,7 +152,7 @@ end
 %% import stf
 if ~isempty(obj.importFiles.rtplan)
     if ~(cellfun(@isempty,obj.importFiles.rtplan(1,:)))
-        if (strcmp(obj.pln.radiationMode,'protons') || strcmp(obj.pln.radiationMode,'carbon'))
+        if any(strcmp(obj.pln.radiationMode, {'protons', 'helium', 'carbon', 'oxygen'}))
             %% import steering file
             % pln output because bixelWidth is determined via the stf
             obj = matRad_importDicomSteeringParticles(obj);
@@ -169,7 +169,7 @@ end
 
 %% import dose cube
 if ~isempty(obj.importFiles.rtdose) 
-    % check if obj.importFiles.rtdose contains a path and is labeld as RTDose
+    % check if obj.importFiles.rtdose contains a path and is labeled as RTDose
     % only the first two elements are relevant for loading the rt dose
     if ~(cellfun(@isempty,obj.importFiles.rtdose(1,1))) 
         matRad_cfg.dispInfo('loading dose files...\n');
@@ -218,5 +218,3 @@ assignin('base', 'resultGUI', resultGUI);
 end
 
 end
-
-
