@@ -21,6 +21,7 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
 
     properties
         robustness = 'none'     % Robustness setting -> may be removed from the DoseObjective class in a future release
+        quantity = ''           % Optimization quantity name, empty uses pln.propOpt.quantityOpt
     end
 
     methods
@@ -34,6 +35,7 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
         function s = struct(obj)
             s = struct@matRad_OptimizationFunction(obj);
             s.robustness = obj.robustness;
+            s.quantity = obj.quantity;
         end
 
         function obj = set.robustness(obj, robustness)

@@ -33,30 +33,31 @@ function jacob = matRad_constraintJacobian(optiProb,w,dij,cst)
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-% get current dose / effect / RBExDose vector
-%d = matRad_backProjection(w,dij,optiProb);
-%d = optiProb.matRad_backProjection(w,dij);
+
+matRad_cfg = MatRad_Config.instance();
+
+% get current quantities, d.(quantityName){scen}
 optiProb.BP.compute(dij,w);
 d = optiProb.BP.GetResult();
 
-% initialize jacobian (only single scenario supported in optimization)
-jacob = sparse([]);
-
-% initialize projection matrices and id containers
-DoseProjection{1}          = sparse([]);
-mAlphaDoseProjection{1}    = sparse([]);
-mSqrtBetaDoseProjection{1} = sparse([]);
-voxelID                     = [];
-constraintID                = [];
+% voxel-wise constraint jacobians and their rows, per quantity (projected in the first nominal scenario only)
+fJacob = struct();
+rowIx  = struct();
+numOfConstraints = 0;
 
 % get the used scenarios
 useScen  = optiProb.BP.scenarios;
-scenProb = optiProb.BP.scenarioProb;
 
 % retrieve matching 4D scenarios
-fullScen      = cell(ndims(d),1);
-[fullScen{:}] = ind2sub(size(d),useScen);
+fullScen      = cell(ndims(dij.physicalDose),1);
+[fullScen{:}] = ind2sub(size(dij.physicalDose),useScen);
 contourScen   = fullScen{1};
+
+% first nominal scenario, used for constraints without robustness
+ixNominal = optiProb.BP.nominalCtScenarios(1);
+
+% min/max cache for voxel-wise worst case, per quantity
+dTmp = struct();
 
 % compute objective function for every VOI.
 for i = 1:size(cst,1)
@@ -74,22 +75,27 @@ for i = 1:size(cst,1)
             
             % retrieve the robustness type
             robustness = constraint.robustness;
+
+            quantityName = optiProb.BP.getEvaluatedQuantityName(constraint);
+            dQ = d.(quantityName);
             
-            % rescale dose parameters to biological optimization quantity if required
-            constraint = optiProb.BP.setBiologicalDosePrescriptions(constraint,cst{i,5}.alphaX,cst{i,5}.betaX);
+            % rescale dose parameters to the optimization quantity if required
+            constraint = optiProb.BP.getQuantity(quantityName).setBiologicalDosePrescriptions(constraint,cst{i,5}.alphaX,cst{i,5}.betaX);
             
             switch robustness
                
-               case 'none' % if conventional opt: just sum objectiveectives of nominal dose
-                     d_i = d{1}(cst{i,4}{1});
+               case 'none' % nominal dose
+                     voxels = cst{i,4}{contourScen(ixNominal)};
+                     d_i = dQ{useScen(ixNominal)}(voxels);
+                     jacobSub = constraint.computeDoseConstraintJacobian(d_i);
+
+               case 'PROB' % expected dose of the first CT scenario or of all CT scenarios
+                     [probScen,probVoxels] = optiProb.BP.getProbabilisticEvaluation(dij,cst{i,4});
+                     voxels = probVoxels{1};
+                     d_i = dQ{probScen(1)}(voxels);
                      jacobSub = constraint.computeDoseConstraintJacobian(d_i);
                   
-               case 'PROB' % if prob opt: sum up expectation value of objectives
-                  
-                  d_i = dExp{1}(cst{i,4}{1});
-                  jacobSub = constraint.computeDoseConstraintJacobian(d_i);
-                  
-               case 'VWWC'  % voxel-wise worst case - takes minimum dose in TARGET and maximum in OAR
+               case {'VWWC','VWWC_INV'}  % voxel-wise worst case / inverted voxel-wise worst case
                   contourIx = unique(contourScen);
                   if ~isscalar(contourIx)
                      % voxels need to be tracked through the 4D CT,
@@ -98,44 +104,20 @@ for i = 1:size(cst,1)
                   end
                   
                   % prepare min/max dose vector
-                  if ~exist('d_tmp','var')
-                     d_tmp = [d{useScen}];
+                  if ~isfield(dTmp,quantityName)
+                     dTmp.(quantityName) = [dQ{useScen}];
                   end
                   
-                  d_Scen = d_tmp(cst{i,4}{contourIx},:);
+                  voxels = cst{i,4}{contourIx};
+                  d_Scen = dTmp.(quantityName)(voxels,:);
                   
                   d_max = max(d_Scen,[],2);
                   d_min = min(d_Scen,[],2);
                   
-                  if isequal(cst{i,3},'OAR')
+                  if xor(isequal(cst{i,3},'OAR'),strcmp(robustness,'VWWC_INV'))
                      d_i = d_max;
-                  elseif isequal(cst{i,3},'TARGET')
+                  else
                      d_i = d_min;
-                  end
-                  jacobSub = constraint.computeDoseConstraintJacobian(d_i);
-                  
-               case 'VWWC_INV'  %inverse voxel-wise conformitiy - takes maximum dose in TARGET and minimum in OAR
-                  contourIx = unique(contourScen);
-                  if ~isscalar(contourIx)
-                     % voxels need to be tracked through the 4D CT,
-                     % not yet implemented
-                     matRad_cfg.dispError('4D inverted VWWC optimization is currently not supported');
-                  end
-                  
-                  % prepare min/max dose vector
-                  if ~exist('d_tmp','var')
-                     d_tmp = [d{useScen}];
-                  end
-                  
-                  d_Scen = d_tmp(cst{i,4}{contourIx},:);
-                  
-                  d_max = max(d_Scen,[],2);
-                  d_min = min(d_Scen,[],2);
-                  
-                  if isequal(cst{i,3},'OAR')
-                     d_i = d_min;
-                  elseif isequal(cst{i,3},'TARGET')
-                     d_i = d_max;
                   end
                   jacobSub = constraint.computeDoseConstraintJacobian(d_i);
                   
@@ -145,80 +127,31 @@ for i = 1:size(cst,1)
             
             nConst = size(jacobSub,2);
             
-            %Iterate through columns of the sub-jacobian
-            if isa(optiProb.BP,'matRad_DoseProjection') && ~isempty(jacobSub) || isa(optiProb.BP,'matRad_ConstantRBEProjection')
-               
-               startIx = size(DoseProjection{1},2) + 1;
-               %First append the Projection matrix with sparse zeros
-               DoseProjection{1}          = [DoseProjection{1},sparse(dij.doseGrid.numOfVoxels,nConst)];
-               
-               %Now directly write the jacobian in there
-               DoseProjection{1}(cst{i,4}{1},startIx:end) = jacobSub;
-               
-            elseif isa(optiProb.BP,'matRad_EffectProjection') && ~isempty(jacobSub)
-               
-               if isa(optiProb.BP,'matRad_VariableRBEProjection')
-                  scaledEffect = (dij.gamma(cst{i,4}{1}) + d_i);
-                  jacobSub     = jacobSub./(2*dij.bx(cst{i,4}{1}) .* scaledEffect);
+            if nConst > 0
+               if ~isfield(fJacob,quantityName)
+                  fJacob.(quantityName) = sparse(dij.doseGrid.numOfVoxels,0);
+                  rowIx.(quantityName)  = [];
                end
-               
-               startIx = size(mAlphaDoseProjection{1},2) + 1;
-               
-               %First append the alphaDose matrix with sparse
-               %zeros then insert
-               mAlphaDoseProjection{1}    = [mAlphaDoseProjection{1},sparse(dij.doseGrid.numOfVoxels,nConst)];
-               mAlphaDoseProjection{1}(cst{i,4}{1},startIx:end) = jacobSub;
-               
-               %The betadose has a different structure due to the
-               %quadratic transformation, but in principle the
-               %same as above
-               mSqrtBetaDoseProjection{1} =  [mSqrtBetaDoseProjection{1}, sparse(repmat(cst{i,4}{1},nConst,1),1:numel(cst{i,4}{1})*nConst,2*reshape(jacobSub',[],1),dij.doseGrid.numOfVoxels,nConst*numel(cst{i,4}{1}))];
-               
-               if isempty(constraintID)
-                  newID = 1;
-               else
-                  newID = constraintID(end)+1;
-               end
-               
-               voxelID = [voxelID;repmat(cst{i,4}{1},nConst,1)];                         %Keep track of voxels for organizing the sqrt(beta)Dose projection later
-               constraintID = [constraintID, ...
-                  reshape(ones(numel(cst{i,4}{1}),1)*[newID:newID+nConst-1],[1 nConst*numel(cst{i,4}{1})])];  %Keep track of constraints for organizing the sqrt(beta)Dose projection later
+
+               fJacobSub = sparse(dij.doseGrid.numOfVoxels,nConst);
+               fJacobSub(voxels,:) = jacobSub;
+
+               fJacob.(quantityName) = [fJacob.(quantityName), fJacobSub];
+               rowIx.(quantityName)  = [rowIx.(quantityName), numOfConstraints + (1:nConst)];
+               numOfConstraints = numOfConstraints + nConst;
             end
-            
-        
          end
-         
       end
-      
-   end
-   
-end
-
-
-scenario = 1;
-% enter if statement also for protons using a constant RBE
-if isa(optiProb.BP,'matRad_DoseProjection')
-   
-   if ~isempty(DoseProjection{scenario})
-      jacob = DoseProjection{scenario}' * dij.physicalDose{scenario};
-   end
-   
-elseif isa(optiProb.BP,'matRad_ConstantRBEProjection')
-   
-   if ~isempty(DoseProjection{scenario})
-      jacob = DoseProjection{scenario}' * dij.RBE * dij.physicalDose{scenario};
-   end
-   
-elseif isa(optiProb.BP,'matRad_EffectProjection')
-   
-   if ~isempty(mSqrtBetaDoseProjection{scenario}) && ~isempty(mAlphaDoseProjection{scenario})
-      mSqrtBetaDoseProjection{scenario} = mSqrtBetaDoseProjection{scenario}' * dij.mSqrtBetaDose{scenario} * w;
-      mSqrtBetaDoseProjection{scenario} = sparse(voxelID,constraintID,mSqrtBetaDoseProjection{scenario},...
-         size(mAlphaDoseProjection{scenario},1),size(mAlphaDoseProjection{scenario},2));
-      
-      jacob   = mAlphaDoseProjection{scenario}' * dij.mAlphaDose{scenario} +...
-         mSqrtBetaDoseProjection{scenario}' * dij.mSqrtBetaDose{scenario};
-      
    end
 end
 
+if numOfConstraints == 0
+   jacob = sparse([]);
+   return;
+end
+
+% project the voxel-wise jacobians onto the weights
+jacob = sparse(numOfConstraints,dij.totalNumOfBixels);
+for name = fieldnames(fJacob)'
+   jacob(rowIx.(name{1}),:) = optiProb.BP.getQuantity(name{1}).projectGradient(dij,fJacob.(name{1}),w,useScen(ixNominal))';
+end

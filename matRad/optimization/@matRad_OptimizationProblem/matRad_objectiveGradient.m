@@ -1,4 +1,4 @@
-function weightGradient = matRad_objectiveGradient(optiProb, w, dij, cst)
+function weightGradient = matRad_objectiveGradient(optiProb,w,dij,cst)
 % matRad IPOPT callback: gradient function for inverse planning
 % supporting mean dose objectives, EUD objectives, squared overdosage,
 % squared underdosage, squared deviation and DVH objectives
@@ -47,12 +47,9 @@ function weightGradient = matRad_objectiveGradient(optiProb, w, dij, cst)
 
 matRad_cfg = MatRad_Config.instance();
 
-% get current dose / effect / RBExDose vector
-optiProb.BP.compute(dij, w);
+% get current quantities, d.(quantityName){scen}
+optiProb.BP.compute(dij,w);
 d = optiProb.BP.GetResult();
-
-% also get probabilistic quantities (nearly no overhead if empty)
-[dExp, dOmega] = optiProb.BP.GetResultProb();
 
 % get the used scenarios
 useScen  = optiProb.BP.scenarios;
@@ -60,76 +57,90 @@ scenProb = optiProb.BP.scenarioProb;
 useNominalCtScen = optiProb.BP.nominalCtScenarios;
 
 % retrieve matching 4D scenarios
-fullScen      = cell(ndims(d), 1);
-[fullScen{:}] = ind2sub(size(d), useScen);
+fullScen      = cell(ndims(dij.physicalDose),1);
+[fullScen{:}] = ind2sub(size(dij.physicalDose),useScen);
 contourScen   = fullScen{1};
 
-doseGradient          = cell(size(dij.physicalDose));
-doseGradient(useScen) = {zeros(dij.doseGrid.numOfVoxels, 1)};
+% objective gradient wrt each quantity, fGrad.(quantityName){scen}
+fGrad = struct();
 
-% For probabilistic optimization
-vOmega = 0;
+% min/max cache for voxel-wise worst case, per quantity
+dTmp = struct();
 
-% For COWC
-f_COWC = zeros(size(dij.physicalDose));
+% PROB: the integral variance is added once per structure
+isVarianceAdded = false(size(cst,1),1);
+
+%For COWC, indexed by position in useScen
+f_COWC = zeros(numel(useScen),1);
 
 % compute objective function for every VOI.
-for  i = 1:size(cst, 1)
-
+for  i = 1:size(cst,1)
+   
     % Only take OAR or target VOI.
-    if ~isempty(cst{i, 4}{1}) && any(strcmp(cst{i, 3}, {'OAR', 'TARGET', 'EXTERNAL'}))
-
+    if ~isempty(cst{i,4}{1}) && any(strcmp(cst{i,3},{'OAR','TARGET','EXTERNAL'}))
+        
         % loop over the number of constraints and objectives for the current VOI
-        for j = 1:numel(cst{i, 6})
-
-            % Get current optimization function
-            objective = cst{i, 6}{j};
-
+        for j = 1:numel(cst{i,6})
+            
+            %Get current optimization function
+            objective = cst{i,6}{j};
+            
             % only perform gradient computations for objectives
-            if isa(objective, 'DoseObjectives.matRad_DoseObjective')
-
+            if isa(objective,'DoseObjectives.matRad_DoseObjective')
+                
                 % retrieve the robustness type
                 robustness = objective.robustness;
+                
+                quantityName = optiProb.BP.getEvaluatedQuantityName(objective);
+                dQ = d.(quantityName);
+                if ~isfield(fGrad,quantityName)
+                    fGrad.(quantityName) = optiProb.BP.getEmptyGradient(dij,quantityName);
+                end
 
-                % rescale dose parameters to biological optimization quantity if required
-                objective = optiProb.BP.setBiologicalDosePrescriptions(objective, cst{i, 5}.alphaX, cst{i, 5}.betaX);
+                % rescale dose parameters to the optimization quantity if required
+                objective = optiProb.BP.getQuantity(quantityName).setBiologicalDosePrescriptions(objective,cst{i,5}.alphaX,cst{i,5}.betaX);
 
                 switch robustness
                     case 'none' % if conventional opt: just sum objectiveectives of nominal dose
                         for s = useNominalCtScen
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
-                            d_i = d{ixScen}(cst{i, 4}{ixContour});
-                            % add to dose gradient
-                            doseGradient{ixScen}(cst{i, 4}{ixContour}) = doseGradient{ixScen}(cst{i, 4}{ixContour}) + ...
-                                objective.penalty * objective.computeDoseObjectiveGradient(d_i);
+                            d_i = dQ{ixScen}(cst{i,4}{ixContour});
+                            %add to dose gradient
+                            fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) = fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) + objective.penalty*objective.computeDoseObjectiveGradient(d_i);
                         end
                     case 'STOCH' % perform stochastic optimization with weighted / random scenarios
                         for s = 1:numel(useScen)
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
-
-                            d_i = d{ixScen}(cst{i, 4}{ixContour});
-
-                            doseGradient{ixScen}(cst{i, 4}{ixContour}) = doseGradient{ixScen}(cst{i, 4}{ixContour}) + ...
-                                (objective.penalty * objective.computeDoseObjectiveGradient(d_i) * scenProb(s));
-
+                            
+                            d_i = dQ{ixScen}(cst{i,4}{ixContour});
+                            
+                            fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) = fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) + ...
+                                (objective.penalty*objective.computeDoseObjectiveGradient(d_i) * scenProb(s));
+                            
                         end
-
-                    case 'PROB' % use the expectation value and the integral variance influence matrix
-                        % First check the specific cache for probabilistic
-                        if ~exist('doseGradientExp', 'var')
-                            doseGradientExp{1} = zeros(dij.doseGrid.numOfVoxels, 1);
+                        
+                    case 'PROB' % expected dose objective plus integral variance of the structure
+                        % expected dose and variance exist once per CT
+                        % scenario, or once for all CT scenarios on the
+                        % union of the contours (pln.propOpt.prob4D)
+                        if ~isVarianceAdded(i) && ~isfield(fGrad,'doseVariance')
+                            fGrad.doseVariance = optiProb.BP.getEmptyGradient(dij,'doseVariance');
                         end
+                        [probScen,probVoxels] = optiProb.BP.getProbabilisticEvaluation(dij,cst{i,4});
+                        for s = 1:numel(probScen)
+                            ixScen = probScen(s);
+                            d_i = dQ{ixScen}(probVoxels{s});
+                            fGrad.(quantityName){ixScen}(probVoxels{s}) = fGrad.(quantityName){ixScen}(probVoxels{s}) + ...
+                                objective.penalty*objective.computeDoseObjectiveGradient(d_i);
 
-                        d_i = dExp{1}(cst{i, 4}{1});
-
-                        doseGradientExp{1}(cst{i, 4}{1}) = doseGradientExp{1}(cst{i, 4}{1}) + ...
-                            objective.penalty * objective.computeDoseObjectiveGradient(d_i);
-
-                        p = objective.penalty / numel(cst{i, 4}{1});
-
-                        vOmega = vOmega + p * dOmega{i, 1};
+                            % variance term weighted with the penalty of the first PROB objective
+                            if ~isVarianceAdded(i)
+                                fGrad.doseVariance{ixScen}(i) = fGrad.doseVariance{ixScen}(i) + objective.penalty / numel(d_i);
+                            end
+                        end
+                        isVarianceAdded(i) = true;
 
                     case 'VWWC'  % voxel-wise worst case - takes minimum dose in TARGET and maximum in OAR
                         contourIx = unique(contourScen);
@@ -138,41 +149,41 @@ for  i = 1:size(cst, 1)
                             % not yet implemented
                             matRad_cfg.dispError('4D VWWC optimization is currently not supported');
                         end
-
+                        
                         % prepare min/max dose vector for voxel-wise worst case
-                        if ~exist('d_tmp', 'var')
-                            d_tmp = [d{useScen}];
+                        if ~isfield(dTmp,quantityName)
+                            dTmp.(quantityName) = [dQ{useScen}];
                         end
-
-                        d_Scen = d_tmp(cst{i, 4}{contourIx}, :);
-                        [d_max, max_ix] = max(d_Scen, [], 2);
-                        [d_min, min_ix] = min(d_Scen, [], 2);
-
-                        if isequal(cst{i, 3}, 'OAR')
+                        
+                        d_Scen = dTmp.(quantityName)(cst{i,4}{contourIx},:);
+                        [d_max,max_ix] = max(d_Scen,[],2);
+                        [d_min,min_ix] = min(d_Scen,[],2);
+                        
+                        if isequal(cst{i,3},'OAR')
                             d_i = d_max;
-                        elseif isequal(cst{i, 3}, 'TARGET')
+                        elseif isequal(cst{i,3},'TARGET')
                             d_i = d_min;
                         end
-
+                        
                         if any(isnan(d_i))
-                            matRad_cfg.dispWarning('%d NaN values in gradient.', numel(isnan(d_i)));
+                            matRad_cfg.dispWarning('%d NaN values in gradient.',numel(isnan(d_i)));
                         end
-
-                        deltaTmp = objective.penalty * objective.computeDoseObjectiveGradient(d_i);
-
+                        
+                        deltaTmp = objective.penalty*objective.computeDoseObjectiveGradient(d_i);
+                        
                         for s = 1:numel(useScen)
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
-
-                            if isequal(cst{i, 3}, 'OAR')
+                            
+                            if isequal(cst{i,3},'OAR')
                                 currWcIx = double(max_ix == s);
-                            elseif isequal(cst{i, 3}, 'TARGET')
+                            elseif isequal(cst{i,3},'TARGET')
                                 currWcIx = double(min_ix == s);
                             end
-
-                            doseGradient{ixScen}(cst{i, 4}{ixContour}) = doseGradient{ixScen}(cst{i, 4}{ixContour}) + deltaTmp .* currWcIx;
+                            
+                            fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) = fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) + deltaTmp.*currWcIx;
                         end
-
+                        
                     case 'VWWC_INV'  % voxel-wise worst case - takes minimum dose in TARGET and maximum in OAR
                         contourIx = unique(contourScen);
                         if ~isscalar(contourIx)
@@ -180,155 +191,138 @@ for  i = 1:size(cst, 1)
                             % not yet implemented
                             matRad_cfg.dispError('4D VWWC optimization is currently not supported');
                         end
-
+                        
                         % prepare min/max dose vector for voxel-wise worst case
-                        if ~exist('d_tmp', 'var')
-                            d_tmp = [d{useScen}];
+                        if ~isfield(dTmp,quantityName)
+                            dTmp.(quantityName) = [dQ{useScen}];
                         end
-
-                        d_Scen = d_tmp(cst{i, 4}{1}, :);
-                        [d_max, max_ix] = max(d_Scen, [], 2);
-                        [d_min, min_ix] = min(d_Scen, [], 2);
-
-                        if isequal(cst{i, 3}, 'OAR')
+                        
+                        d_Scen = dTmp.(quantityName)(cst{i,4}{1},:);
+                        [d_max,max_ix] = max(d_Scen,[],2);
+                        [d_min,min_ix] = min(d_Scen,[],2);
+                        
+                        if isequal(cst{i,3},'OAR')
                             d_i = d_min;
-                        elseif isequal(cst{i, 3}, 'TARGET')
+                        elseif isequal(cst{i,3},'TARGET')
                             d_i = d_max;
                         end
-
+                        
                         if any(isnan(d_i))
-                            matRad_cfg.dispWarning('%d NaN values in gradFuncWrapper.', numel(isnan(d_i)));
+                            matRad_cfg.dispWarning('%d NaN values in gradFuncWrapper.',numel(isnan(d_i)));
                         end
-
-                        deltaTmp = objective.penalty * objective.computeDoseObjectiveGradient(d_i);
-
+                        
+                        deltaTmp = objective.penalty*objective.computeDoseObjectiveGradient(d_i);
+                        
                         for s = 1:numel(useScen)
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
-
-                            if isequal(cst{i, 3}, 'OAR')
+                            
+                            if isequal(cst{i,3},'OAR')
                                 currWcIx = double(min_ix == s);
-                            elseif isequal(cst{i, 3}, 'TARGET')
+                            elseif isequal(cst{i,3},'TARGET')
                                 currWcIx = double(max_ix == s);
                             end
-
-                            doseGradient{ixScen}(cst{i, 4}{ixContour}) = doseGradient{ixScen}(cst{i, 4}{ixContour}) + deltaTmp .* currWcIx;
+                            
+                            fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) = fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) + deltaTmp.*currWcIx;
                         end
-
-                    case 'COWC' % composite worst case considers ovarall the worst objective function value
-                        % First check the specific cache for COWC
-                        if ~exist('delta_COWC', 'var')
-                            delta_COWC         = cell(size(doseGradient));
-                            delta_COWC(useScen)    = {zeros(dij.doseGrid.numOfVoxels, 1)};
+                        
+                    case 'COWC' % composite worst case consideres ovarall the worst objective function value
+                        %First check the speficic cache for COWC
+                        if ~exist('delta_COWC','var')
+                            delta_COWC = struct();
                         end
-
-                        for s = 1:numel(useScen)
-                            ixScen = useScen(s);
-                            ixContour = contourScen(s);
-
-                            d_i = d{ixScen}(cst{i, 4}{ixContour});
-
-                            f_COWC(ixScen) = f_COWC(ixScen) + objective.penalty * objective.computeDoseObjectiveFunction(d_i);
-                            delta_COWC{ixScen}(cst{i, 4}{ixContour}) = delta_COWC{ixScen}(cst{i, 4}{ixContour}) + ...
-                                objective.penalty * objective.computeDoseObjectiveGradient(d_i);
-                        end
-
-                    case 'OWC' % objective-wise worst case considers the worst individual objective function value
-                        % First check the specific cache for COWC
-                        f_OWC = zeros(size(doseGradient));
-
-                        if ~exist('delta_OWC', 'var')
-                            delta_OWC = cell(size(doseGradient));
-                            delta_OWC(useScen) = {zeros(dij.doseGrid.numOfVoxels, 1)};
+                        if ~isfield(delta_COWC,quantityName)
+                            delta_COWC.(quantityName) = optiProb.BP.getEmptyGradient(dij,quantityName);
                         end
 
                         for s = 1:numel(useScen)
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
 
-                            d_i = d{ixScen}(cst{i, 4}{ixContour});
+                            d_i = dQ{ixScen}(cst{i,4}{ixContour});
 
-                            f_OWC(ixScen) = objective.penalty * objective.computeDoseObjectiveFunction(d_i);
-
-                            delta_OWC{ixScen}(cst{i, 4}{ixContour}) = objective.penalty * objective.computeDoseObjectiveGradient(d_i);
-
+                            f_COWC(s) = f_COWC(s) + objective.penalty*objective.computeDoseObjectiveFunction(d_i);
+                            delta_COWC.(quantityName){ixScen}(cst{i,4}{ixContour}) = delta_COWC.(quantityName){ixScen}(cst{i,4}{ixContour}) + objective.penalty*objective.computeDoseObjectiveGradient(d_i);
                         end
 
+                    case 'OWC' % objective-wise worst case consideres the worst individual objective function value
+                        f_OWC = zeros(numel(useScen),1);
+                        delta_OWC = optiProb.BP.getEmptyGradient(dij,quantityName);
+
+                        for s = 1:numel(useScen)
+                            ixScen = useScen(s);
+                            ixContour = contourScen(s);
+                            
+                            d_i = dQ{ixScen}(cst{i,4}{ixContour});
+                            
+                            f_OWC(s) = objective.penalty*objective.computeDoseObjectiveFunction(d_i);
+                            
+                            delta_OWC{ixScen}(cst{i,4}{ixContour}) = objective.penalty*objective.computeDoseObjectiveGradient(d_i);
+                            
+                        end
+                          
                         switch optiProb.useMaxApprox
                             case 'logsumexp'
-                                [~, fGrad] = optiProb.logSumExp(f_OWC);
+                                [~,fMaxGrad] = optiProb.logSumExp(f_OWC);
                             case 'pnorm'
-                                [~, fGrad] = optiProb.pNorm(f_OWC, numel(useScen));
+                                [~,fMaxGrad] = optiProb.pNorm(f_OWC,numel(useScen));
                             case 'none'
-                                [~, ix] = max(f_OWC(:));
-                                fGrad = zeros(size(f_OWC));
-                                fGrad(ix) = 1;
+                                [~,ix] = max(f_OWC(:));
+                                fMaxGrad = zeros(size(f_OWC));
+                                fMaxGrad(ix) = 1;
                             case 'otherwise'
                                 matRad_cfg.dispWarning('Unknown maximum approximation desired. Using ''none'' instead.');
-                                [~, ix] = max(f_OWC(:));
-                                fGrad = zeros(size(f_OWC));
-                                fGrad(ix) = 1;
+                                [~,ix] = max(f_OWC(:));
+                                fMaxGrad = zeros(size(f_OWC));
+                                fMaxGrad(ix) = 1;
                         end
-
+                        
                         for s = 1:numel(useScen)
                             ixScen = useScen(s);
                             ixContour = contourScen(s);
-                            if fGrad(ixScen) ~= 0
-                                doseGradient{ixScen}(cst{i, 4}{ixContour}) = doseGradient{ixScen}(cst{i, 4}{ixContour}) + ...
-                                    fGrad(ixScen) * delta_OWC{ixScen}(cst{i, 4}{ixContour});
+                            if fMaxGrad(s) ~= 0
+                                fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) = fGrad.(quantityName){ixScen}(cst{i,4}{ixContour}) + fMaxGrad(s)*delta_OWC{ixScen}(cst{i,4}{ixContour});
                             end
                         end
-
+                        
                     otherwise
-                        matRad_cfg.dispError('Robustness setting %s not supported!', objective.robustness);
+                        matRad_cfg.dispError('Robustness setting %s not supported!',objective.robustness);
+                        
+                end  %robustness type                              
+            end  % objective check         
+        end %objective loop       
+    end %empty check    
+end %cst structure loop
 
-                end  % robustness type
-            end  % objective check
-        end % objective loop
-    end % empty check
-end % cst structure loop
-
-if exist('delta_COWC', 'var')
+if exist('delta_COWC','var')   
     switch optiProb.useMaxApprox
         case 'logsumexp'
-            [~, fGrad] = optiProb.logSumExp(f_COWC);
+            [~,fMaxGrad] = optiProb.logSumExp(f_COWC);
         case 'pnorm'
-            [~, fGrad] = optiProb.pNorm(f_COWC, numel(useScen));
+            [~,fMaxGrad] = optiProb.pNorm(f_COWC,numel(useScen));
         case 'none'
-            [~, ixCurrWC] = max(f_COWC(:));
-            fGrad = zeros(size(f_COWC));
-            fGrad(ixCurrWC) = 1;
+            [~,ixCurrWC] = max(f_COWC(:));
+            fMaxGrad = zeros(size(f_COWC));
+            fMaxGrad(ixCurrWC) = 1;
         case 'otherwise'
             matRad_cfg.dispWarning('Unknown maximum approximation desired. Using ''none'' instead.');
-            [~, ixCurrWC] = max(f_COWC(:));
-            fGrad = zeros(size(f_COWC));
-            fGrad(ixCurrWC) = 1;
+            [~,ixCurrWC] = max(f_COWC(:));
+            fMaxGrad = zeros(size(f_COWC));
+            fMaxGrad(ixCurrWC) = 1;
     end
-
-    for s = 1:numel(useScen)
-        ixScen = useScen(s);
-        if fGrad(ixScen) ~= 0
-            doseGradient{ixScen} = doseGradient{ixScen} + fGrad(ixScen) * delta_COWC{ixScen};
+    
+    for name = fieldnames(delta_COWC)'
+        for s = 1:numel(useScen)
+            ixScen = useScen(s);
+            if fMaxGrad(s) ~= 0
+                fGrad.(name{1}){ixScen} = fGrad.(name{1}){ixScen} + fMaxGrad(s)*delta_COWC.(name{1}){ixScen};
+            end
         end
     end
 end
 
-weightGradient = zeros(dij.totalNumOfBixels, 1);
-
-optiProb.BP.computeGradient(dij, doseGradient, w);
-g = optiProb.BP.GetGradient();
-
-for s = 1:numel(useScen)
-    weightGradient = weightGradient + g{useScen(s)};
-end
-
-if vOmega ~= 0
-    optiProb.BP.computeGradientProb(dij, doseGradientExp, vOmega, w);
-    gProb = optiProb.BP.GetGradientProb();
-
-    % Only implemented for first scenario now
-    weightGradient = weightGradient + gProb{1};
-end
+optiProb.BP.computeGradient(dij,fGrad,w);
+weightGradient = optiProb.BP.GetGradient();
 
 % Objectives acting on the fluence itself. Their gradient is already a
 % gradient w.r.t. the weights, so no chain rule / backprojection is needed.
