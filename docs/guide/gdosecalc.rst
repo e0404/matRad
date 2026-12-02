@@ -141,6 +141,27 @@ The base data files `protons_Generic <https://github.com/e0404/matRad/blob/maste
 
 More detailed information on the structure of a particle base data file is given :ref:`here <basedata_particles>`!
 
+Monte Carlo base data and TOPAS physics settings
+################################################
+
+The Monte Carlo engines (e.g. :class:`DoseEngines.matRad_TopasMCEngine`) need a beam model with a mean energy and an energy spread per energy. :class:`matRad_MCemittanceBaseData` takes it from the Gaussian ``energySpectrum`` of the machine if available, and otherwise approximates it from the depth dose curves for protons, helium, carbon and oxygen ions: the mean energy follows from the 80 % distal range (R80) and a range-energy relation, the energy spread from the Bragg peak width after subtracting the range straggling (`Bortfeld (1997) <http://www.ncbi.nlm.nih.gov/pubmed/9434986>`_), with the straggling constant scaled by Z²/A² for ions. The oxygen approximation is provisional and uses the carbon range-energy relation scaled by the A/Z² ratio of 0.75.
+
+TOPAS builds its electromagnetic dE/dx and range tables only up to 500 MeV total kinetic energy by default, which does not cover, for example, helium above 125 MeV/u. :class:`DoseEngines.matRad_TopasMCEngine` therefore writes the table range and binning explicitly. The properties can be set in ``pln.propDoseCalc``; setting one to ``[]`` omits the parameter so that the TOPAS default is used.
+
+=====================  ==========  =================================  =================================================
+Property               Default     TOPAS parameter                    Description
+=====================  ==========  =================================  =================================================
+``emRangeMin``         100         ``Ph/Default/EMRangeMin``          lower table limit in eV (total kinetic energy)
+``emRangeMax``         9500        ``Ph/Default/EMRangeMax``          upper table limit in MeV (total kinetic energy)
+``emBinsPerDecade``    20          ``Ph/Default/EMBinsPerDecade``     number of table bins per energy decade
+=====================  ==========  =================================  =================================================
+
+.. code-block:: matlab
+
+    pln.propDoseCalc.engine = 'TOPAS';
+    pln.propDoseCalc.emRangeMax = 12000;    % MeV
+    pln.propDoseCalc.emBinsPerDecade = [];  % use the TOPAS default
+
 Approximations
 ##############
 
