@@ -258,6 +258,27 @@ cstUser{1, 6}{1}.quantity = 'effect';
 assertElementsAlmostEqual(cst{1, 6}{1}.parameters{1}, effectFx);
 assertElementsAlmostEqual(wLiteral, wAutomatic);
 
+function test_unpreparedCstWarning
+% a cst that was not prepared is evaluated as it is, which is reported
+[~, ~, numOfFractions, dose] = helper_parameters();
+cstUser = helper_cst({DoseObjectives.matRad_SquaredDeviation(100, dose)});
+[dij, ~] = helper_dij();
+
+bp = matRad_BackProjection();
+logEntries = helper_captureLog(@() bp.instantiateQuantities(cstUser, dij));
+assertTrue(helper_logContains(logEntries, 'WARNING', 'not prepared'));
+
+cst = bp.prepareCst(cstUser, numOfFractions);
+logEntries = helper_captureLog(@() bp.instantiateQuantities(cst, dij));
+assertFalse(helper_logContains(logEntries, 'WARNING', 'not prepared'));
+
+% the regular setup prepares the cst
+dij.ctGrid = dij.doseGrid;
+pln = struct('numOfFractions', numOfFractions, 'radiationMode', 'protons', 'bioModel', 'MCN');
+pln.propOpt = struct('quantityOpt', 'effect', 'clearUnusedVoxels', false);
+logEntries = helper_captureLog(@() matRad_initOptimization(dij, cstUser, pln));
+assertFalse(helper_logContains(logEntries, 'WARNING', 'not prepared'));
+
 function test_initWeightsUseDefaultQuantityPrescription
 % values of different quantities are not compared for the weight
 % initialization: the dose prescription for the default quantity drives it,

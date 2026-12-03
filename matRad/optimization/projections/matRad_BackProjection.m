@@ -147,6 +147,7 @@ classdef matRad_BackProjection < handle
             % constraints in cst, replacing all existing instances. With the
             % dij used for the optimization only the subquantities needed
             % for this dij are instantiated, without it all possible ones.
+            % Warns if the cst was not prepared with prepareCst.
             % call:
             %   instantiateQuantities(cst, dij)
             %   instantiateQuantities(cst)
@@ -155,9 +156,11 @@ classdef matRad_BackProjection < handle
             end
             optNames = {};
             constrNames = {};
+            numOfUnresolved = 0;
             for i = 1:size(cst, 1)
                 for j = 1:numel(cst{i, 6})
                     optiFunc = cst{i, 6}{j};
+                    numOfUnresolved = numOfUnresolved + (isa(optiFunc, 'matRad_DoseOptimizationFunction') && ~optiFunc.isPrescriptionResolved);
                     if isa(optiFunc, 'DoseObjectives.matRad_DoseObjective')
                         optNames{end + 1} = this.getEvaluatedQuantityName(optiFunc); %#ok<AGROW>
                         if strcmp(optiFunc.robustness, 'PROB')
@@ -170,6 +173,14 @@ classdef matRad_BackProjection < handle
             end
             this.optimizationQuantities = unique(optNames);
             this.constraintQuantities = unique(constrNames);
+
+            if numOfUnresolved > 0
+                % the optimization problem evaluates the cst as it is
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispWarning(['%d dose objectives / constraints were not prepared for the optimization: their parameters are used ' ...
+                                        'as values of their quantity for a single fraction, without fractionation and conversion of dose ' ...
+                                        'prescriptions. Prepare the cst with matRad_BackProjection.prepareCst(cst, numOfFractions).\n'], numOfUnresolved);
+            end
 
             % all names (and deprecated names) of the cst are known: start
             % over with new instances
