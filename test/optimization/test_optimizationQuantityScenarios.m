@@ -23,7 +23,7 @@ initTestSuite;
 
 function test_dijQuantityUsesInfluenceOfScenario
 [dij, w] = helper_scenarioDij();
-for name = {'physicalDose', 'LETd'}
+for name = {'physicalDose', 'LETxDose'}
     quantity = helper_quantity(name{1});
     for scen = 1:4
         if strcmp(name{1}, 'physicalDose')
@@ -53,12 +53,26 @@ assertElementsAlmostEqual(helper_quantity('BED').getResult(dij, w, 4), BED);
 gamma = dij.gamma{2};
 RBExDose = zeros(size(effect));
 RBExDose(ix) = sqrt(effect(ix) ./ bx(ix) + gamma(ix).^2) - gamma(ix);
-assertElementsAlmostEqual(helper_quantity('RBExDose').getResult(dij, w, 4), RBExDose);
+% the dij has no LQ dose influence but a constant RBE: request the LQ inversion
+quantity = helper_quantity('RBExDose');
+quantity.calculationPath = 'LQ';
+assertElementsAlmostEqual(quantity.getResult(dij, w, 4), RBExDose);
+assertElementsAlmostEqual(helper_quantity('RBExDose').getResult(dij, w, 4), dij.RBE * dose);
+
+function test_LETdUsesInfluenceOfScenario
+[dij, w] = helper_scenarioDij();
+quantity = helper_quantity('LETd');
+for scen = 1:4
+    dose = dij.physicalDose{scen} * w;
+    LETd = zeros(size(dose));
+    LETd(dose > 0) = (dij.mLETDose{scen}(dose > 0, :) * w) ./ dose(dose > 0);
+    assertElementsAlmostEqual(quantity.getResult(dij, w, scen), LETd);
+end
 
 function test_gradientsOnErrorScenarioOfSecondCt
 [dij, w] = helper_scenarioDij();
 c = (1:dij.doseGrid.numOfVoxels)';
-for name = {'physicalDose', 'LETd', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED'}
     quantity = helper_quantity(name{1});
     f = @(x) c' * helper_quantity(name{1}).computeQuantity(dij, x, 4);
     grad = quantity.projectGradient(dij, c, w, 4);
@@ -83,7 +97,7 @@ assertElementsAlmostEqual(quantity.getResult(dijChanged, w + 1, 4), dijChanged.p
 assertElementsAlmostEqual(quantity.getResult(dijChanged, w + 1, 1), dijChanged.physicalDose{1} * (w + 1));
 
 function test_onlyProbabilisticQuantitiesArePerCtScenario
-for name = {'physicalDose', 'LETd', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED', 'constantRBExDose'}
+for name = {'physicalDose', 'LETxDose', 'LETd', 'alphaDose', 'sqrtBetaDose', 'effect', 'RBExDose', 'BED'}
     assertFalse(helper_quantity(name{1}).isEvaluatedPerCtScenario());
 end
 assertTrue(helper_quantity('expectedDose').isEvaluatedPerCtScenario());

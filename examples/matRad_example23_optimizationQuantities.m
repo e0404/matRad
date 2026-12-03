@@ -21,9 +21,11 @@
 %       at risk
 % (iv)  how to compare the plans with dose and LET volume histograms
 %
-% Available quantities are, e.g., 'physicalDose', 'LETd' (LET x dose),
-% 'RBExDose', 'constantRBExDose', 'effect' and 'BED'. Objectives and
-% constraints without a quantity use pln.propOpt.quantityOpt.
+% Available quantities are, e.g., 'physicalDose', 'LETxDose' (LET x dose),
+% 'LETd' (dose-averaged LET), 'RBExDose' (with the constant RBE or the
+% variable RBE model of the dose influence matrix), 'effect', 'BED',
+% 'alphaDose' and 'sqrtBetaDose'. Objectives and constraints without a
+% quantity use pln.propOpt.quantityOpt.
 
 %% set matRad runtime configuration
 matRad_rc; % If this throws an error, run it from the parent directory first to set the paths
@@ -39,8 +41,8 @@ ixCore   = find(strcmp(cst(:, 2), 'Core'));
 ixBody   = find(strcmp(cst(:, 2), 'BODY'));
 
 %% Treatment Plan
-% Two opposing proton beams. The LET calculation is needed for the 'LETd'
-% quantity.
+% Two opposing proton beams. The LET calculation is needed for the
+% 'LETxDose' quantity.
 pln.radiationMode  = 'protons';
 pln.machine        = 'Generic';
 pln.bioModel       = 'none';
@@ -54,7 +56,7 @@ pln.propStf.isoCenter    = matRad_getIsoCenter(cst, ct, 0);
 
 % dose calculation settings
 pln.propDoseCalc.engine  = 'HongPB';
-pln.propDoseCalc.calcLET = true; % dij.mLETDose, required for the 'LETd' quantity
+pln.propDoseCalc.calcLET = true; % dij.mLETDose, required for the 'LETxDose' quantity
 pln.propDoseCalc.doseGrid.resolution.x = 5; % [mm]
 pln.propDoseCalc.doseGrid.resolution.y = 5; % [mm]
 pln.propDoseCalc.doseGrid.resolution.z = 5; % [mm]
@@ -79,24 +81,30 @@ cstPhys{ixBody, 6}   = {DoseObjectives.matRad_SquaredOverdosing(100, 30)};
 resultPhys = matRad_fluenceOptimization(dij, cstPhys, pln);
 
 %%
-% The 'LETd' quantity is the product of LET and dose (dij.mLETDose * w, in
-% keV/um x Gy), which is linear in the weights. The result cubes contain
-% the dose averaged LET (resultGUI.LET) and the dose per fraction, so the
-% LET x dose per fraction is their product.
+% The 'LETxDose' quantity is the product of LET and dose (dij.mLETDose * w,
+% in keV/um x Gy), which is linear in the weights. (The quantity 'LETd' is
+% the dose-averaged LET itself, i.e. 'LETxDose' divided by the physical
+% dose.) The result cubes contain the dose-averaged LET (resultGUI.LET) and
+% the dose per fraction, so the LET x dose per fraction is their product.
 coreVoxels = cst{ixCore, 4}{1};
 targetVoxels = cst{ixTarget, 4}{1};
 letDosePhys = resultPhys.LET .* resultPhys.physicalDose;
 
 %% Plan 2: physical dose plus an LET x dose objective in the core
-% The new objective acts on the quantity 'LETd'. Like dose parameters, its
-% parameter refers to the whole treatment, so the per-fraction value of
-% plan 1 is multiplied by the number of fractions. We strongly penalize
+% The new objective acts on the quantity 'LETxDose'. As the quantity is set
+% explicitly, its parameter is a value of that quantity (and not a dose
+% prescription that is converted to the default quantity). Like dose
+% parameters, it refers to the whole treatment, and as LET x dose adds up
+% over the fractions, it is divided by the number of fractions for the
+% optimization. The per-fraction value of plan 1 is therefore multiplied by
+% the number of fractions. (The parameter of an objective on the dose-averaged
+% LET, quantity 'LETd', would be used as it is.) We strongly penalize
 % LET x dose above 40% of the maximum of plan 1.
 letDoseThreshold = 0.4 * max(letDosePhys(coreVoxels)) * pln.numOfFractions;
 
 cstLET = cstPhys;
 cstLET{ixCore, 6}{end + 1} = DoseObjectives.matRad_SquaredOverdosing(3000, letDoseThreshold);
-cstLET{ixCore, 6}{end}.quantity = 'LETd';
+cstLET{ixCore, 6}{end}.quantity = 'LETxDose';
 
 resultLET = matRad_fluenceOptimization(dij, cstLET, pln);
 letDoseLET = resultLET.LET .* resultLET.physicalDose;
@@ -106,11 +114,11 @@ letDoseLET = resultLET.LET .* resultLET.physicalDose;
 % LET x dose in the core (all per fraction)
 results = {resultPhys, resultLET};
 letDose = {letDosePhys, letDoseLET};
-names = {'physical dose', 'physical dose + LETd'};
+names = {'physical dose', 'physical dose + LETxDose'};
 
-matRad_cfg.dispInfo('\n%-22s | %-14s | %-14s | %-16s | %-18s\n', 'plan', 'target D mean', 'core D mean', 'core LET mean', 'core LETxD mean/max');
+matRad_cfg.dispInfo('\n%-24s | %-14s | %-14s | %-16s | %-18s\n', 'plan', 'target D mean', 'core D mean', 'core LET mean', 'core LETxD mean/max');
 for i = 1:numel(results)
-    matRad_cfg.dispInfo('%-22s | %8.3f Gy    | %8.3f Gy    | %6.2f keV/um    | %6.2f / %6.2f\n', names{i}, ...
+    matRad_cfg.dispInfo('%-24s | %8.3f Gy    | %8.3f Gy    | %6.2f keV/um    | %6.2f / %6.2f\n', names{i}, ...
                         mean(results{i}.physicalDose(targetVoxels)), mean(results{i}.physicalDose(coreVoxels)), ...
                         mean(results{i}.LET(coreVoxels)), mean(letDose{i}(coreVoxels)), max(letDose{i}(coreVoxels)));
 end

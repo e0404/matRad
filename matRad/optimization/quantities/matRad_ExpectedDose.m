@@ -20,6 +20,7 @@ classdef matRad_ExpectedDose < matRad_DijQuantity
     properties (Constant)
         quantityName = 'expectedDose'
         requiredSubquantities = {}
+        fractionExponent = 1  % dose
         dijField = 'physicalDoseExp'
     end
 
@@ -38,14 +39,6 @@ classdef matRad_ExpectedDose < matRad_DijQuantity
         function d = getResult(this, dij, w, scen)
             % cache per CT scenario (the CT scenario id is a valid scenario index)
             d = getResult@matRad_DijQuantity(this, dij, w, this.getProbabilisticIndex(dij, scen));
-        end
-
-        function d = computeQuantity(this, dij, w, scen)
-            d = computeQuantity@matRad_DijQuantity(this, dij, this.getScaleFactor(dij) * w, scen);
-        end
-
-        function wGrad = projectGradient(this, dij, fGrad, w, scen)
-            wGrad = this.getScaleFactor(dij) * projectGradient@matRad_DijQuantity(this, dij, fGrad, w, scen);
         end
 
         function dij = prepareDij(~, dij, cst, pln)

@@ -66,13 +66,6 @@ end
 % adjust overlap priorities
 cst = matRad_setOverlapPriorities(cst);
 
-% check & adjust objectives and constraints internally for fractionation
-cst = matRad_fractionateCstFunctions(cst, pln.numOfFractions);
-
-% resizing cst to dose cube resolution
-cst = matRad_resizeCstToGrid(cst, dij.ctGrid.x, dij.ctGrid.y, dij.ctGrid.z, ...
-                             dij.doseGrid.x, dij.doseGrid.y, dij.doseGrid.z);
-
 if ~isfield(pln, 'bioModel')
     pln.bioModel = 'none';
 end
@@ -81,12 +74,18 @@ if ~isa(pln.bioModel, 'matRad_BiologicalModel')
     pln.bioModel = matRad_BiologicalModel.validate(pln.bioModel, pln.radiationMode);
 end
 
-% set optimization options
-options.ixForOpt     = 1;
-options.numOfScen    = 1;
-options.scenProb     = 1;
-options.quantityOpt  = pln.propOpt.quantityOpt;
-options.model        = pln.bioModel.model;
+% Objectives / constraints without explicit quantity use
+% pln.propOpt.quantityOpt, as in the fluence optimization. Check objectives
+% and constraints and resolve their quantity and prescription for a single
+% fraction on the internal copy of the cst
+backProjection = matRad_BackProjection();
+[backProjection.defaultQuantity, pln.propOpt.quantityOpt] = matRad_BackProjection.getDefaultQuantityFromPln(pln);
+backProjection.setBiologicalModel(pln.bioModel);
+cst = backProjection.prepareCst(cst, pln.numOfFractions);
+
+% resizing cst to dose cube resolution
+cst = matRad_resizeCstToGrid(cst, dij.ctGrid.x, dij.ctGrid.y, dij.ctGrid.z, ...
+                             dij.doseGrid.x, dij.doseGrid.y, dij.doseGrid.z);
 
 % update aperture info vector
 if isfield(apertureInfo, 'prescriptionScaleFactor')
@@ -120,10 +119,8 @@ if preconditioner
     matRad_cfg.dispInfo('DAO: Jacobi preconditioner active, dij scale factor %.4g\n', dij.scaleFactor);
 end
 
-% Use physical dose for objectives / constraints without explicit quantity
-backProjection = matRad_BackProjection();
-backProjection.defaultQuantity = 'physicalDose';
-backProjection.instantiateQuantities(cst);
+% Instantiate the quantities found in the cst and prepare the dij for them
+backProjection.instantiateQuantities(cst, dij);
 dij = backProjection.prepareDij(dij, cst);
 
 % the VMAT/DAO mode choice is made exactly once here; everything below

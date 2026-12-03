@@ -1,16 +1,19 @@
 function dij = matRad_prepareBiologicalOptimizationDij(dij, cst, computeGamma)
 % matRad_prepareBiologicalOptimizationDij prepares biological dij metadata
 %
-% call
+% call:
 %   dij = matRad_prepareBiologicalOptimizationDij(dij,cst)
 %   dij = matRad_prepareBiologicalOptimizationDij(dij,cst,computeGamma)
 %
-% input
+% input:
 %   dij:              matRad dij struct
 %   cst:              matRad cst struct on the dose grid
-%   computeGamma:     (optional) also compute dij.gamma = ax/(2bx), default false
+%   computeGamma:     (optional) also compute dij.gamma = ax/(2bx), default
+%                     false. No longer used by the optimization quantities
+%                     (matRad_RBExDose works on ax / bx directly), kept for
+%                     backward compatibility
 %
-% output
+% output:
 %   dij:              dij with biological ax/bx, ixDose and gamma metadata
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
