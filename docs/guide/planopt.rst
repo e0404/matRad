@@ -106,6 +106,8 @@ For a plan with a constant RBE model (``pln.bioModel`` is a :class:`matRad_Const
 
 ``effect`` and ``BED`` on a dij without ``dij.mAlphaDose`` / ``dij.mSqrtBetaDose`` are computed from the physical dose and the tissue parameters; ``dij.RBE`` is not applied to them.
 
+The result cubes in ``resultGUI`` are computed by the same quantity classes: :func:`matRad_calcCubes` evaluates ``physicalDose``, ``LETxDose``, ``alphaDose``, ``sqrtBetaDose``, ``effect``, ``RBExDose`` and ``BED`` for the final weights (without ``dij.scaleFactor``) and applies the masks of ``resultGUI`` on top, i.e. the cubes ``LET``, ``RBE``, ``alpha``, ``beta`` and ``BED`` are zero in voxels without dose or below ``dij.doseWeightingThreshold``, and ``RBExDose`` is zero in voxels without dose or with ``bx = 0``, where the optimization quantity is ``effect ./ ax``. The ``BED`` cube of a dij without linear-quadratic dose influence is the BED of the RBE-weighted (or physical) dose with the tissue parameters, which differs from the optimization quantity ``BED`` for a constant RBE.
+
 Automatic and literal prescriptions
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
