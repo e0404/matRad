@@ -1,4 +1,4 @@
-classdef (Abstract) matRad_DistributionQuantity < matRad_OptimizationQuantity
+classdef (Abstract) matRad_DistributionQuantity < matRad_FluenceDependentQuantity
 % matRad_DistributionQuantity Superclass for voxel-wise quantities.
 % computeQuantity returns one value per dose grid voxel.
 %

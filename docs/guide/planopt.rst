@@ -128,12 +128,14 @@ Subquantities and adding a quantity
 
 A quantity lists the names of all quantities it can be computed from in its constant property ``requiredSubquantities``. If the computation depends on the content of the dij, it overrides ``selectSubquantities(dij)`` to return the ones needed for that dij, as ``RBExDose`` (``effect`` or ``physicalDose``), ``alphaDose`` and ``sqrtBetaDose`` (``physicalDose`` only without their dij matrix) do. ``matRad_BackProjection.instantiateQuantities(cst, dij)`` creates one instance of every quantity used in the cst and of the subquantities they need for the dij; called without dij, it creates all possible subquantities. The instances are shared, so that e.g. ``effect`` is computed only once when both ``RBExDose`` and ``BED`` are optimized, and the physical dose only once for all quantities derived from it. Results are cached per scenario and recomputed only when the bixel weights change. Quantities that require each other in a cycle raise an error.
 
+The quantity classes form a hierarchy: :class:`matRad_OptimizationQuantity` is the abstract top-level class with everything that does not depend on how a quantity is computed (name, subquantities, the rules for prescriptions and the registry of the available quantities). :class:`matRad_FluenceDependentQuantity` derives from it and adds the computation from the bixel weights and the dij (``computeQuantity``, ``projectGradient``, the result cache and ``prepareDij``). Its subclasses :class:`matRad_DistributionQuantity` (one value per voxel) and :class:`matRad_ScalarQuantity` (one value per structure) are the base classes of the concrete quantities.
+
 A new voxel-wise quantity is a subclass of :class:`matRad_DijQuantity` if it is a dij matrix times the bixel weights (it only declares ``quantityName``, ``dijField``, ``requiredSubquantities = {}`` and ``fractionExponent``, see :class:`matRad_LETxDose`), or of :class:`matRad_DistributionQuantity` otherwise. The latter implements ``computeQuantity(dij, w, scen)`` and ``projectGradient(dij, fGrad, w, scen)``, which maps the gradient with respect to the quantity onto the gradient with respect to the bixel weights by the chain rule through its subquantities (``getSubResult`` evaluates a subquantity, ``scaleVoxelGradient`` scales a voxel gradient that may be a sparse matrix); ``prepareDij`` may add fields the quantity needs to the dij. :class:`matRad_LETd` is a compact example. Classes in the quantities folder or in a user folder are discovered automatically.
 
 Correspondence with pyRadPlan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The quantities are aligned with those of the Python sister project `pyRadPlan <https://github.com/e0404/pyRadPlan>`_:
+The class hierarchy and the quantities are aligned with those of the Python sister project `pyRadPlan <https://github.com/e0404/pyRadPlan>`_:
 
 .. list-table::
    :header-rows: 1
@@ -141,6 +143,10 @@ The quantities are aligned with those of the Python sister project `pyRadPlan <h
 
    * - matRad
      - pyRadPlan
+   * - :class:`matRad_OptimizationQuantity` (class)
+     - ``RTQuantity``
+   * - :class:`matRad_FluenceDependentQuantity` (class)
+     - ``FluenceDependentQuantity``
    * - ``physicalDose``
      - ``physical_dose``
    * - ``alphaDose``

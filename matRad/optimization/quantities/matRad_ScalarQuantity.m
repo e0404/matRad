@@ -1,4 +1,4 @@
-classdef (Abstract) matRad_ScalarQuantity < matRad_OptimizationQuantity
+classdef (Abstract) matRad_ScalarQuantity < matRad_FluenceDependentQuantity
     % matRad_ScalarQuantity Superclass for quantities with one scalar value per
     % structure. computeQuantity returns a vector with one entry per cst row,
     % projectGradient takes the gradient wrt these values as nStructures x k

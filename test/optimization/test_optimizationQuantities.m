@@ -12,6 +12,42 @@ assertTrue(all(ismember(expected, names)));
 % deprecated name, only accepted as an alias of RBExDose
 assertFalse(any(strcmp(names, 'constantRBExDose')));
 
+function test_quantityClassHierarchy
+% matRad_OptimizationQuantity -> matRad_FluenceDependentQuantity -> distribution / scalar quantity -> concrete quantities
+classList = matRad_OptimizationQuantity.getAvailableQuantities();
+assertFalse(isempty(classList));
+for i = 1:numel(classList)
+    quantity = matRad_OptimizationQuantity.create(classList(i).quantityName);
+    assertTrue(isa(quantity, 'matRad_OptimizationQuantity'));
+    assertTrue(isa(quantity, 'matRad_FluenceDependentQuantity'));
+    assertTrue(isa(quantity, 'matRad_DistributionQuantity') || isa(quantity, 'matRad_ScalarQuantity'));
+end
+assertTrue(isa(helper_quantity('physicalDose'), 'matRad_DijQuantity'));
+assertTrue(isa(helper_quantity('effect'), 'matRad_DistributionQuantity'));
+assertFalse(isa(helper_quantity('effect'), 'matRad_ScalarQuantity'));
+
+% the abstract classes are not offered as quantities
+classNames = {classList.className};
+abstractClasses = {'matRad_OptimizationQuantity', 'matRad_FluenceDependentQuantity', 'matRad_DistributionQuantity', ...
+                   'matRad_ScalarQuantity', 'matRad_DijQuantity'};
+assertFalse(any(ismember(abstractClasses, classNames)));
+
+function test_fluenceDependentInterface
+% computation, cache and scenario flags are available on every quantity
+[dij, w] = helper_quantityDij(true);
+quantity = helper_quantity('physicalDose');
+assertEqual(quantity.getResultSize(dij), dij.doseGrid.numOfVoxels);
+assertFalse(quantity.isEvaluatedPerCtScenario());
+assertFalse(quantity.isAccumulatedOverCtScenarios(dij));
+d = quantity.getResult(dij, w, 1);
+assertEqual(d, quantity.computeQuantity(dij, w, 1));
+assertEqual(quantity.wCache, w);
+assertEqual(numel(quantity.dCache), 1);
+quantity.reset();
+assertTrue(isempty(quantity.dCache) && isempty(quantity.wCache));
+% the fraction rule is part of the top-level class
+assertEqual(quantity.getFractionExponent(), 1);
+
 function test_unknownQuantityFails
 assertExceptionThrown(@() matRad_OptimizationQuantity.create('notAQuantity'), 'matRad:Error');
 

@@ -371,8 +371,11 @@ classdef matRad_BackProjection < handle
             end
 
             quantity = matRad_OptimizationQuantity.create(quantityName);
-            if ~isa(quantity, 'matRad_DistributionQuantity') && ~isa(quantity, 'matRad_ScalarQuantity')
-                matRad_cfg.dispError('Only distribution and scalar quantities are supported, ''%s'' is not!', quantityName);
+            if ~isa(quantity, 'matRad_FluenceDependentQuantity')
+                % the back projection evaluates the quantities from the dij
+                % and the bixel weights (getResult / projectGradient)
+                matRad_cfg.dispError(['Only quantities computed from the bixel weights (matRad_FluenceDependentQuantity, e.g. a ' ...
+                                      'matRad_DistributionQuantity or matRad_ScalarQuantity) are supported, ''%s'' is not!'], quantityName);
             end
             this.assignQuantityProperties(quantity);
 
