@@ -104,7 +104,7 @@ end
 %% read constant parameters
 % readout charge and mass to set radiationMode to matRad specific name
 radiationMode = planInfo.(BeamParam).Item_1.RadiationType;
-if ~strncmpi(radiationMode,'photons',6)
+if strncmpi(radiationMode, 'ion', 3)
     try
         radiationMass = planInfo.(BeamParam).Item_1.RadiationMassNumber;
         radiationAtomicNumber = planInfo.(BeamParam).Item_1.RadiationAtomicNumber;
@@ -117,8 +117,12 @@ if strncmpi(radiationMode,'photons',6)
     radiationMode = 'photons';
 elseif strncmpi(radiationMode,'proton',6)
     radiationMode = 'protons';
+elseif strncmpi(radiationMode, 'ion', 3) && radiationMass == 4 && radiationAtomicNumber == 2
+    radiationMode = 'helium';
 elseif (strncmpi(radiationMode,'ion',3) && radiationMass == 12 && radiationAtomicNumber == 6)
     radiationMode = 'carbon';
+elseif strncmpi(radiationMode, 'ion', 3) && radiationMass == 16 && radiationAtomicNumber == 8
+    radiationMode = 'oxygen';
 else
     matRad_cfg.dispError('The given type of radiation is not yet supported');
 end

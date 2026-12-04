@@ -70,7 +70,7 @@ y = doseInfo.ImagePositionPatient(2) + doseInfo.ImageOrientationPatient(5) * ...
                                        doseInfo.PixelSpacing(2) * double(0:doseInfo.Rows - 1);
 z = doseInfo.ImagePositionPatient(3) + doseInfo.GridFrameOffsetVector;
 
-% set up grid matrices - implicit dimension permuation (X Y Z-> Y X Z)
+% set up grid matrices - implicit dimension permutation (X Y Z-> Y X Z)
 % Matlab represents internally in the first matrix dimension the
 % ordinate axis and in the second matrix dimension the abscissas axis
 [ X,  Y,  Z] = meshgrid(x,y,z);
@@ -90,7 +90,8 @@ obj.importRTDose.dose.x = obj.ct.x;
 obj.importRTDose.dose.y = obj.ct.y;
 obj.importRTDose.dose.z = obj.ct.z;
 
-% write Dicom-Tags
+% write Dicom-Tags (anew for every file, optional tags must not be kept from the previous file)
+obj.importRTDose.dose.dicomInfo = struct();
 obj.importRTDose.dose.dicomInfo.PixelSpacing            = [target_resolution.x; ...
                                                 target_resolution.y];
 obj.importRTDose.dose.dicomInfo.ImagePositionPatient    = [min(obj.importRTDose.dose.x); min(obj.importRTDose.dose.y); min(obj.importRTDose.dose.z)];
@@ -98,6 +99,10 @@ obj.importRTDose.dose.dicomInfo.SliceThickness          = target_resolution.z;
 obj.importRTDose.dose.dicomInfo.ImageOrientationPatient = doseInfo.ImageOrientationPatient;
 obj.importRTDose.dose.dicomInfo.DoseType                = doseInfo.DoseType;
 obj.importRTDose.dose.dicomInfo.DoseSummationType       = doseInfo.DoseSummationType;
+obj.importRTDose.dose.dicomInfo.DoseUnits               = doseInfo.DoseUnits;
+if isfield(doseInfo, 'DoseComment')
+    obj.importRTDose.dose.dicomInfo.DoseComment = doseInfo.DoseComment;
+end
 %importRTDose.dose.dicomInfo.InstanceNumber          = doseInfo.InstanceNumber; %Not
 %always given
 obj.importRTDose.dose.dicomInfo.SOPClassUID             = doseInfo.SOPClassUID;
@@ -107,4 +112,3 @@ if isfield(doseInfo,'ReferencedRTPlanSequence')
 end
 
 end
-

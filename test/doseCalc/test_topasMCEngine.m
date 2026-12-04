@@ -359,3 +359,52 @@ for i = 1:numel(radModes)
 
     end
 end
+
+function test_topasEMTableRange
+% The EM table range written to the beam setup must cover helium above
+% 125 MeV/u (500 MeV total kinetic energy, the TOPAS default limit).
+% Overridden values are written as given, empty values are omitted to keep
+% the TOPAS defaults
+matRad_cfg = MatRad_Config.instance();
+
+if moxunit_util_platform_is_octave
+    confirm_recursive_rmdir(false, 'local');
+end
+
+defaultLines = {'d:Ph/Default/EMRangeMin = 100 eV', ...
+                'd:Ph/Default/EMRangeMax = 9500 MeV', ...
+                'i:Ph/Default/EMBinsPerDecade = 20'};
+
+settings = {struct(), defaultLines, {}
+            struct('emRangeMax', 6000, 'emBinsPerDecade', 25.2), ...
+            {'d:Ph/Default/EMRangeMin = 100 eV', 'd:Ph/Default/EMRangeMax = 6000 MeV', 'i:Ph/Default/EMBinsPerDecade = 25'}, {}
+            struct('emRangeMin', [], 'emRangeMax', [], 'emBinsPerDecade', []), {}, {'EMRangeMin', 'EMRangeMax', 'EMBinsPerDecade'}};
+
+for s = 1:size(settings, 1)
+    load('helium_testData.mat');
+    pln.bioModel = matRad_bioModel('helium', 'none');
+    emProperties = fieldnames(settings{s, 1});
+    for p = 1:numel(emProperties)
+        pln.propDoseCalc.(emProperties{p}) = settings{s, 1}.(emProperties{p});
+    end
+    pln.propDoseCalc.engine = 'TOPAS';
+    pln.propDoseCalc.externalCalculation = 'write';
+    pln.propDoseCalc.numHistoriesDirect = 1e6;
+    matRad_calcDoseForward(ct, cst, stf, pln, ones(1, sum([stf(:).totalNumOfBixels])));
+
+    folderName = [matRad_cfg.primaryUserFolder filesep 'TOPAS' filesep];
+    folderName = [folderName stf(1).radiationMode, '_', stf(1).machine, '_', datestr(now, 'dd-mm-yy')];
+    for j = 1:numel(stf)
+        fileText = fileread([folderName filesep 'beamSetup_matRad_plan_field' num2str(j) '.txt']);
+        lines = strtrim(strsplit(fileText, '\n'));
+        presentLines = settings{s, 2};
+        for l = 1:numel(presentLines)
+            assertTrue(any(strcmp(lines, presentLines{l})));
+        end
+        absentParameters = settings{s, 3};
+        for p = 1:numel(absentParameters)
+            assertTrue(isempty(strfind(fileText, ['Ph/Default/' absentParameters{p}])));
+        end
+    end
+    rmdir(folderName, 's'); % clean up
+end

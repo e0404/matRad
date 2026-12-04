@@ -51,6 +51,31 @@ function test_DicomExporter
     assertTrue(numel(dircontents) > 0)
 
 
+function test_dicomExporterRtStructRtDoseConformance
+% attributes required or not allowed by the RT Structure Set and RT Dose IODs
+matRad_cfg = MatRad_Config.instance();
+if matRad_cfg.isOctave
+    moxunit_throw_test_skipped_exception('RTStruct and RTDose export are not supported in Octave');
+end
+testData = load('protons_testData.mat');
+h = matRad_DicomExporter(testData.ct, testData.cst, testData.pln, testData.stf, testData.resultGUI);
+h.dicomDir = helper_temporaryFolder('dicomConformanceTest');
+h.matRad_exportDicom();
+
+rtssInfo = dicominfo(fullfile(h.dicomDir, 'RTstruct.dcm'), 'UseDictionaryVR', true);
+assertTrue(isfield(rtssInfo, 'PositionReferenceIndicator'));
+assertFalse(any(isfield(rtssInfo, {'SliceThickness', 'PixelSpacing', 'ImageOrientationPatient'})));
+assertFalse(isfield(rtssInfo.RTROIObservationsSequence.Item_1, 'ROIObservationLabel'));
+studyItem = rtssInfo.ReferencedFrameOfReferenceSequence.Item_1.RTReferencedStudySequence.Item_1;
+assertEqual(studyItem.ReferencedSOPClassUID, '1.2.840.10008.3.1.2.3.1');
+
+doseFiles = dir(fullfile(h.dicomDir, [h.rtDoseFilePrefix '*.dcm']));
+assertFalse(isempty(doseFiles));
+doseInfo = dicominfo(fullfile(doseFiles(1).folder, doseFiles(1).name), 'UseDictionaryVR', true);
+assertEqual(double(doseInfo.FrameIncrementPointer(:))', [hex2dec('3004') hex2dec('000C')]);
+assertEqual(double(doseInfo.NumberOfFrames), testData.ct.cubeDim(3));
+assertFalse(any(isfield(doseInfo, {'RescaleSlope', 'RescaleIntercept', 'RescaleType', 'ImagesInAcquisition'})));
+
 function test_DicomImporter_construct_with_path_and_file_load
     path = helper_temporaryFolder('dicomIOtest',false);
     h = matRad_DicomImporter(path);
@@ -81,8 +106,3 @@ function test_DicomImporter_Import
 
     
     
-
-
-
-
-

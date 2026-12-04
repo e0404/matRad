@@ -96,6 +96,31 @@ assertExceptionThrown(@() helper_assignStrictSelection(matRad_cfg, [true false])
 function helper_assignStrictSelection(cfg, value)
 cfg.strictSelection = value;
 
+function test_allowDicomRtPlanExportDefaultsToFalse
+matRad_cfg = MatRad_Config.instance();
+cleanup = helper_setAllowDicomRtPlanExport(true);
+
+% the standard defaults lock the RTPlan export
+matRad_cfg.setDefaultProperties();
+assertFalse(matRad_cfg.allowDicomRtPlanExport);
+
+matRad_cfg.setDefaultPropertiesForTesting();
+assertFalse(matRad_cfg.allowDicomRtPlanExport);
+
+function test_allowDicomRtPlanExportAcceptsOnlyScalarLogicals
+matRad_cfg = MatRad_Config.instance();
+cleanup = helper_setAllowDicomRtPlanExport(false);
+
+matRad_cfg.allowDicomRtPlanExport = 1;
+assertTrue(islogical(matRad_cfg.allowDicomRtPlanExport));
+assertTrue(matRad_cfg.allowDicomRtPlanExport);
+
+assertExceptionThrown(@() helper_assignAllowDicomRtPlanExport(matRad_cfg, 'yes'), 'matRad:Error');
+assertExceptionThrown(@() helper_assignAllowDicomRtPlanExport(matRad_cfg, [true false]), 'matRad:Error');
+
+function helper_assignAllowDicomRtPlanExport(cfg, value)
+cfg.allowDicomRtPlanExport = value;
+
 function test_dispSelectionFallbackWarnsByDefault
 matRad_cfg = MatRad_Config.instance();
 cleanup = helper_setStrictSelection(false);

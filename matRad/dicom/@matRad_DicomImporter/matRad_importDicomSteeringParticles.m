@@ -33,24 +33,10 @@ function obj = matRad_importDicomSteeringParticles(obj)
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 matRad_cfg = MatRad_Config.instance();
-
-%% load plan file
-% load machine data
-
-matRad_cfg = MatRad_Config.instance();
 matRad_checkEnvDicomRequirements(matRad_cfg.env);
 
-dlgBaseDataText = ['Import steering information from DICOM Plan.', 'Choose corresponding matRad base data for ', ...
-                   obj.pln.radiationMode, '.'];
-% messagebox only necessary for non windows users
-if ~ispc
-    uiwait(helpdlg(dlgBaseDataText, ['DICOM import - ', obj.pln.radiationMode, ' base data']));
-end
-[fileName, pathName] = uigetfile([matRad_cfg.matRadSrcRoot filesep 'basedata' filesep '*.mat'], dlgBaseDataText);
-load([pathName filesep fileName]);
-
-ix = find(fileName == '_');
-obj.pln.machine = fileName(ix(1) + 1:end - 4);
+%% load machine data
+[machine, obj.pln.machine] = matRad_loadMachineForImport(obj.pln);
 
 % RT Plan consists only on meta information
 if matRad_cfg.isOctave || verLessThan('matlab', '9')
@@ -123,6 +109,7 @@ obj.stf(length(BeamSeqNames)).deliveryType = [];
 for i = 1:length(BeamSeqNames)
     currBeamSeq = BeamSeq.(BeamSeqNames{i});
     ControlPointSeq      = currBeamSeq.IonControlPointSequence;
+    dosimeterUnit = matRad_getIonDosimeterUnit(currBeamSeq, machine, i);
     obj.stf(i).gantryAngle   = obj.pln.propStf.gantryAngles(i);
     obj.stf(i).couchAngle    = obj.pln.propStf.couchAngles(i);
     obj.stf(i).bixelWidth    = obj.pln.propStf.bixelWidth;
@@ -139,6 +126,8 @@ for i = 1:length(BeamSeqNames)
         obj.stf(i).SAD_x = NaN;
         obj.stf(i).SAD_y = NaN;
     end
+    % virtual source axis distance of the plan, used to place the range shifters
+    virtualSAD = mean([obj.stf(i).SAD_x obj.stf(i).SAD_y]);
     % stf(i).SAD           = machine.meta.SAD; %we write the SAD later when we check machine match
     % stf(i).sourcePoint_bev = [0 -stf(i).SAD 0];
     obj.stf(i).isoCenter     = obj.pln.propStf.isoCenter(i, :);
@@ -171,6 +160,9 @@ for i = 1:length(BeamSeqNames)
                 rashiIsoRangeDist = currContrSeq.RangeShifterSettingsSequence.Item_1.IsocenterToRangeShifterDistance;
             end
         end
+        if ~isnan(beamEnergy)
+            beamWeight = matRad_DicomImporter.convertIonMetersetToParticles(beamWeight, beamEnergy, dosimeterUnit, machine);
+        end
 
         % Single central ray at isocenter (BEV coordinates)
         obj.stf(i).ray(1).rayPos_bev  = [0 0 0];
@@ -180,7 +172,7 @@ for i = 1:length(BeamSeqNames)
         obj.stf(i).ray(1).weight      = beamWeight / 1e6;
         obj.stf(i).ray(1).rangeShifter(1).ID                  = rashiID;
         obj.stf(i).ray(1).rangeShifter(1).eqThickness         = rashiWeThickness;
-        obj.stf(i).ray(1).rangeShifter(1).sourceRashiDistance = obj.stf(i).SAD - rashiIsoRangeDist;
+        obj.stf(i).ray(1).rangeShifter(1).sourceRashiDistance = virtualSAD - rashiIsoRangeDist;
 
         obj.stf(i).numOfRays         = 1;
         obj.stf(i).numOfBixelsPerRay = 1;
@@ -207,7 +199,9 @@ for i = 1:length(BeamSeqNames)
             % x is 1, 3, 5 ...; y 2, 4, 6,
             c1_help = currContrSeq.ScanSpotPositionMap(1:2:(2 * numOfScanSpots));
             c2_help = currContrSeq.ScanSpotPositionMap(2:2:(2 * numOfScanSpots));
-            weight_help = currContrSeq.ScanSpotMetersetWeights;
+            % number of particles, converted from the meterset
+            weight_help = matRad_DicomImporter.convertIonMetersetToParticles(currContrSeq.ScanSpotMetersetWeights, currEnergy, ...
+                                                                             dosimeterUnit, machine);
 
             if isfield(currContrSeq, 'RangeShifterSettingsSequence')
                 % rangeshifter identification
@@ -261,15 +255,19 @@ for i = 1:length(BeamSeqNames)
             for k = 1:numel(ray(j).ID)
                 obj.stf(i).ray(j).rangeShifter(k).ID = ray(j).ID(k);
                 obj.stf(i).ray(j).rangeShifter(k).eqThickness = ray(j).eqThickness(k);
-                obj.stf(i).ray(j).rangeShifter(k).sourceRashiDistance = obj.stf(i).SAD - ray(j).sourceRashiDistance(k);
+                obj.stf(i).ray(j).rangeShifter(k).sourceRashiDistance = virtualSAD - ray(j).sourceRashiDistance(k);
             end
         end
 
         % getting some information of the rays
-        % clean up energies, so they appear only one time per energy
+        % sort the bixels of each ray by energy, keeping weights, spot
+        % sizes and range shifters aligned with their energies
         numOfRays = size(obj.stf(i).ray, 2);
         for l = 1:numOfRays
-            obj.stf(i).ray(l).energy = unique(obj.stf(i).ray(l).energy);
+            [obj.stf(i).ray(l).energy, sortIx] = sort(obj.stf(i).ray(l).energy);
+            obj.stf(i).ray(l).focusFWHM = obj.stf(i).ray(l).focusFWHM(sortIx);
+            obj.stf(i).ray(l).weight = obj.stf(i).ray(l).weight(sortIx);
+            obj.stf(i).ray(l).rangeShifter = obj.stf(i).ray(l).rangeShifter(sortIx);
         end
         obj.stf(i).numOfRays = numel(obj.stf(i).ray);
 
@@ -405,6 +403,75 @@ if any(isnan([obj.stf(:).bixelWidth])) || numel(unique([obj.stf(:).bixelWidth]))
     obj.pln.propStf.bixelWidth = NaN;
 else
     obj.pln.propStf.bixelWidth = obj.stf(1).bixelWidth;
+end
+
+end
+
+function [machine, machineName] = matRad_loadMachineForImport(pln)
+% matRad_loadMachineForImport loads the matRad base data of the treatment
+% machine named in the plan if available, otherwise asks for the base data
+
+matRad_cfg = MatRad_Config.instance();
+
+machineName = '';
+if isfield(pln, 'machine') && ~isempty(pln.machine)
+    machineName = pln.machine;
+    try
+        machine = matRad_loadMachine(pln);
+        matRad_cfg.dispInfo('Using matRad base data of machine ''%s'' named in the RTPlan.\n', pln.machine);
+        return
+    catch
+        % no base data for this machine, continue with the selection below
+    end
+end
+
+if matRad_cfg.disableGUI
+    matRad_cfg.dispError('No matRad base data found for the treatment machine of the RTPlan (%s %s)!', pln.radiationMode, machineName);
+end
+dlgBaseDataText = ['Import steering information from DICOM Plan.', 'Choose corresponding matRad base data for ', ...
+                   pln.radiationMode, '.'];
+% messagebox only necessary for non windows users
+if ~ispc
+    uiwait(helpdlg(dlgBaseDataText, ['DICOM import - ', pln.radiationMode, ' base data']));
+end
+[fileName, pathName] = uigetfile([matRad_cfg.matRadSrcRoot filesep 'basedata' filesep '*.mat'], dlgBaseDataText);
+loaded = load([pathName filesep fileName], 'machine');
+machine = loaded.machine;
+
+ix = find(fileName == '_');
+machineName = fileName(ix(1) + 1:end - 4);
+
+end
+
+function dosimeterUnit = matRad_getIonDosimeterUnit(beamSeq, machine, beamIx)
+% matRad_getIonDosimeterUnit determines in which unit the meterset weights
+% of an ion beam are imported. MU are only converted if the machine
+% provides the number of particles per MU, otherwise the meterset weights
+% are imported as number of particles (NP)
+
+matRad_cfg = MatRad_Config.instance();
+
+if isfield(beamSeq, 'PrimaryDosimeterUnit') && ~isempty(beamSeq.PrimaryDosimeterUnit)
+    dosimeterUnit = upper(strtrim(beamSeq.PrimaryDosimeterUnit));
+else
+    matRad_cfg.dispWarning('Beam %d has no primary dosimeter unit, importing the meterset weights as number of particles!', beamIx);
+    dosimeterUnit = 'NP';
+    return
+end
+
+switch dosimeterUnit
+    case 'NP'
+        return
+    case 'MU'
+        if ~matRad_DicomImporter.machineHasNumParticlesPerMU(machine)
+            matRad_cfg.dispWarning(['Beam %d is planned in MU, but the machine does not provide the number of particles per MU ' ...
+                                    '(MUdata.numParticlesPerMU). Importing the meterset weights as number of particles!'], beamIx);
+            dosimeterUnit = 'NP';
+        end
+    otherwise
+        matRad_cfg.dispWarning('Unsupported primary dosimeter unit ''%s'' of beam %d, importing the meterset weights as number of particles!', ...
+                               dosimeterUnit, beamIx);
+        dosimeterUnit = 'NP';
 end
 
 end

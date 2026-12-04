@@ -40,6 +40,7 @@ meta.SOPClassUID             = ClassUID;
 
 %Identifiers
 meta.FrameOfReferenceUID        = obj.FrameOfReferenceUID;
+meta.PositionReferenceIndicator = '';
 meta.SOPInstanceUID             = dicomuid;
 meta.MediaStorageSOPInstanceUID = meta.SOPInstanceUID;
 meta.SeriesInstanceUID          = dicomuid;
@@ -95,13 +96,9 @@ ct = matRad_getWorldAxes(ct);
 
 
 
-%Since we are exporting HU directly --> no rescaling in any case
-meta.SliceThickness = num2str(ct.resolution.z);
-meta.PixelSpacing = [ct.resolution.y; ct.resolution.x];
-meta.ImageOrientationPatient = [1;0;0;0;1;0]; %lps
-
-%meta.RescaleSlope = 1;
-%meta.RescaleIntercept = 0;    
+% Note: the RT Structure Set IOD contains no image plane attributes (slice
+% thickness, pixel spacing, orientation), the contours are given in patient
+% coordinates
 
 obj.cst = matRad_computeVoiContoursWrapper(obj.cst,ct);
 
@@ -168,7 +165,7 @@ for i = 1:size(obj.cst,1)
         ContourItem.ContourImageSequence.Item_1.ReferencedSOPClassUID = currCtSliceMeta.SOPClassUID; %We are referencing the CT
         ContourItem.ContourImageSequence.Item_1.ReferencedSOPInstanceUID = currCtSliceMeta.SOPInstanceUID; %TODO: ID of the respective ctSlice        
         
-        %Now remaing data
+        %Now remaining data
         ContourItem.ContourGeometricType = 'CLOSED_PLANAR';
         ContourItem.NumberOfContourPoints = size(contours{c},2);
         ContourItem.ContourData = contours{c}(:);
@@ -187,8 +184,8 @@ for i = 1:size(obj.cst,1)
     %RTROI Observation Sequence
     RTROIObservationsSequenceItem.ObservationNumber = i;
     RTROIObservationsSequenceItem.ReferencedROINumber = i;
-    RTROIObservationsSequenceItem.ROIObservationLabel = obj.cst{i,2};
-        
+    % (ROI Observation Label is retired, the name is stored in the StructureSetROISequence)
+
     
     if strcmp(obj.cst{i,3},'TARGET')
         if ~isempty(regexpi(obj.cst{i,2},['(' strjoin(obj.targetPtvDict) ')'], 'once'))
@@ -232,7 +229,10 @@ end
 RTReferencedSeriesSequenceItem.SeriesInstanceUID = obj.ctSliceMetas(1).SeriesInstanceUID;
 RTReferencedSeriesSequenceItem.ContourImageSequence = ContourImageSequence;
 
-%RTReferencedStudySequenceItem.ReferencedSOPClassUID = '1.2.840.10008.3.1.2.3.2'; %Apparently this class UID is deprecated in DICOM standard - what to use instead?
+% The SOP class is that of the study itself. There is no Study SOP class,
+% the standard allows the retired Detached Study Management SOP Class here
+% (DICOM PS3.3, C.8.8.5.4)
+RTReferencedStudySequenceItem.ReferencedSOPClassUID = '1.2.840.10008.3.1.2.3.1';
 RTReferencedStudySequenceItem.ReferencedSOPInstanceUID = obj.StudyInstanceUID;
 RTReferencedStudySequenceItem.RTReferencedSeriesSequence.Item_1 = RTReferencedSeriesSequenceItem;
 

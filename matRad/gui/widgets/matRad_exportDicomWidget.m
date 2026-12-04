@@ -20,7 +20,14 @@ classdef matRad_exportDicomWidget < matRad_Widget
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% 
 
     properties
-        variables = {'ct','cst','resultGUI'}; %variables to export
+        % variables to export, in export order (the RTPlan references the RTStruct and is
+        % referenced by the RTDoses)
+        variables = {'ct', 'cst', 'pln', 'resultGUI'}
+    end
+
+    properties (Constant)
+        % table entry of the RTPlan
+        rtPlanLabel = 'pln (RTPlan, requires stf & resultGUI)'
     end
     
     methods
@@ -157,7 +164,36 @@ classdef matRad_exportDicomWidget < matRad_Widget
             set(h11,'Units','pixels');
             pos = get(h11,'Position');
             set(h11,'ColumnWidth',{20 pos(3)-39});
-            
+
+            % RTDose encoding of quantities that are not a dose in Gy
+            uicontrol('Parent', h1, ...
+                      'Units', 'normalized', ...
+                      'Style', 'checkbox', ...
+                      'Value', 1, ...
+                      'String', 'Legacy RTDose encoding (LET, RBE, ...)', ...
+                      'TooltipString', ['Export LET, RBE and LQ model cubes as EFFECTIVE dose in GY with the quantity in the Dose Comment ' ...
+                                        '(widely supported). If unchecked, coded Dose Units / Dose Type are used.'], ...
+                      'BackgroundColor', matRad_cfg.gui.backgroundColor, ...
+                      'ForegroundColor', matRad_cfg.gui.textColor, ...
+                      'FontSize', matRad_cfg.gui.fontSize, ...
+                      'FontName', matRad_cfg.gui.fontName, ...
+                      'Position', [0.035 0.21 0.68 0.07], ...
+                      'Tag', 'checkbox_rtDoseLegacyEncoding');
+
+            % Note on the RTPlan export lock
+            uicontrol('Parent', h1, ...
+                      'Units', 'normalized', ...
+                      'HorizontalAlignment', 'left', ...
+                      'String', '', ...
+                      'TooltipString', 'Exported RTPlans MUST NOT be used clinically!', ...
+                      'BackgroundColor', matRad_cfg.gui.backgroundColor, ...
+                      'ForegroundColor', matRad_cfg.gui.textColor, ...
+                      'FontSize', matRad_cfg.gui.fontSize, ...
+                      'FontName', matRad_cfg.gui.fontName, ...
+                      'Style', 'text', ...
+                      'Position', [0.035 0.02 0.68 0.18], ...
+                      'Tag', 'label_rtPlanLock');
+
             this.createHandles();
         end
         
@@ -166,22 +202,33 @@ classdef matRad_exportDicomWidget < matRad_Widget
             if nargin == 2
                 %At pln changes and at cst/cst (for Isocenter and new settings) 
                 %we need to update
-                doUpdate = this.checkUpdateNecessary(this.variables,evt);
+                doUpdate = this.checkUpdateNecessary([this.variables {'stf'}], evt);
             end
-            
-            if doUpdate                
+
+            if doUpdate
                 handles = this.handles;
-                
+                matRad_cfg = MatRad_Config.instance();
+
                 % load table with available variables that can be exported
                 vExists=false(1,numel(this.variables));
+                labels = this.variables;
+                selected = true(1, numel(this.variables));
                 for i= 1:numel(this.variables)
                     var= char(this.variables(i));
-                    vExists(i) = evalin('base',['exist(''' var ''',''var'')']);
+                    requiredVars = {var};
+                    if strcmp(var, 'pln')
+                        % The RTPlan is written from pln, stf and resultGUI
+                        requiredVars = {'pln', 'stf', 'resultGUI'};
+                        labels{i} = this.rtPlanLabel;
+                        selected(i) = matRad_cfg.allowDicomRtPlanExport;
+                    end
+                    vExists(i) = all(cellfun(@(v) evalin('base', ['exist(''' v ''',''var'')']) == 1, requiredVars));
                 end
-                
+
                 if find(vExists,1) % not empty
-                    tableData(:,2)= this.variables(vExists);
-                    tableData(:,1) ={true};
+                    tableData(:, 2) = labels(vExists);
+                    tableData(:, 1) = num2cell(selected(vExists));
+                    set(handles.btn_export, 'Enable', 'on');
                     set(handles.uitable_variables,'ColumnEditable',[true,false]);
                 else
                     tableData(1,2) = {'No variables to export'};
@@ -189,7 +236,21 @@ classdef matRad_exportDicomWidget < matRad_Widget
                     set(handles.uitable_variables,'ColumnEditable',[false,false]);
                 end
                 set(handles.uitable_variables,'data',tableData);
-                
+
+                if vExists(strcmp(this.variables, 'pln')) && ~matRad_cfg.allowDicomRtPlanExport
+                    lockNote = ['RTPlan export is locked. Exported RTPlans MUST NOT be used clinically! ' ...
+                                'Unlock at your own responsibility with MatRad_Config.instance().allowDicomRtPlanExport = true'];
+                else
+                    lockNote = '';
+                end
+                set(handles.label_rtPlanLock, 'String', lockNote);
+
+                if vExists(strcmp(this.variables, 'resultGUI'))
+                    set(handles.checkbox_rtDoseLegacyEncoding, 'Enable', 'on');
+                else
+                    set(handles.checkbox_rtDoseLegacyEncoding, 'Enable', 'off');
+                end
+
                 this.handles = handles;
             end
         end
@@ -226,7 +287,8 @@ classdef matRad_exportDicomWidget < matRad_Widget
             try
                 dcmExport = matRad_DicomExporter;
                 dcmExport.dicomDir = exportDir;
-                
+                dcmExport.rtDoseLegacyEncoding = logical(get(handles.checkbox_rtDoseLegacyEncoding, 'Value'));
+
                 varData = get(handles.uitable_variables,'Data');
                 var_selected=false;
                 for i= 1:size(varData,1)
@@ -239,11 +301,20 @@ classdef matRad_exportDicomWidget < matRad_Widget
                                 dcmExport.matRad_exportDicomRTStruct();
                             case 'resultGUI'
                                 dcmExport.matRad_exportDicomRTDoses();
+                            case this.rtPlanLabel
+                                matRad_cfg = MatRad_Config.instance();
+                                if matRad_cfg.allowDicomRtPlanExport
+                                    dcmExport.matRad_exportDicomRTPlan();
+                                else
+                                    this.showWarning(['RTPlan not exported: the RTPlan export is locked, since exported RTPlans MUST NOT be ' ...
+                                                      'used clinically! Unlock it at your own responsibility with ' ...
+                                                      'MatRad_Config.instance().allowDicomRtPlanExport = true.']);
+                                end
                         end
                     end
                 end
             catch ME
-                this.showWarning('couldn''t export! Reason: %s\n',ME.message)
+                this.showWarning('couldn''t export! Reason: ', ME);
             end
             
             
@@ -298,6 +369,3 @@ classdef matRad_exportDicomWidget < matRad_Widget
         
     end
 end
-
-
-

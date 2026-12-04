@@ -38,19 +38,22 @@ if ~isempty(obj.cst)
    obj = matRad_exportDicomRTStruct(obj);    
 end
 
-%RT Dose Series (Before Plan to have dose reference ids)
-if ~isempty(obj.resultGUI)
-    obj = matRad_exportDicomRTDoses(obj);
-end
-
-%RT Plan at the end
+%RT Plan before the RT Doses: Matlab assigns the SOP Instance UID when writing a file, so the plan
+%has to exist before the doses can reference it (the plan's optional references to the doses are
+%omitted instead)
 if ~isempty(obj.pln) && ~isempty(obj.resultGUI)
     if obj.enableRtPlanExport
         obj = matRad_exportDicomRTPlan(obj);
     else
-        matRad_cfg.dispWarning('pln and resultGUI objects provided, but exporting of RTPlan is disabled by default. Enable it with setting the property enableRtPlanExport to ''true'' before calling the export.');
+        matRad_cfg.dispWarning(['pln and resultGUI objects provided, but exporting of RTPlan is disabled. It is locked by default and can be ' ...
+                                'unlocked with MatRad_Config.instance().allowDicomRtPlanExport = true (exported RTPlans MUST NOT be used ' ...
+                                'clinically!), or enabled for this exporter with the property enableRtPlanExport.']);
     end
 end
 
+%RT Dose Series
+if ~isempty(obj.resultGUI)
+    obj = matRad_exportDicomRTDoses(obj);
 end
 
+end
