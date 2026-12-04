@@ -9,6 +9,7 @@ optimization
    optimizers
    projections
    quantities
+   robustness
 
 Optimization Problems
 ---------------------

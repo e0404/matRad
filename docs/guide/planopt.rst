@@ -175,6 +175,79 @@ For ``'PROB'``, the integral variance of matRad divided by the number of voxels 
 The setup of the optimization problem (fractionation, scenario selection, quantities and initial weights) is done by :func:`matRad_initOptimization`, which :func:`matRad_fluenceOptimization` calls before running the optimizer.
 The initial weights are scaled to the highest target prescription of a single quantity: the default quantity if a target has a prescription for it, otherwise the first of ``physicalDose``, ``RBExDose``, ``effect`` and ``BED`` with one. :func:`matRad_directApertureOptimization` uses the same default quantity ``pln.propOpt.quantityOpt`` for objectives and constraints without ``quantity``.
 
+.. _robustness_operators:
+
+Robustness operators
+^^^^^^^^^^^^^^^^^^^^
+
+The ``robustness`` property of a dose objective or constraint decides how the values of its optimization quantity in the scenarios of ``pln.multScen`` are combined. Each setting has a robustness operator, a handle class in :mod:`matRad.optimization.robustness` derived from :class:`matRad_RobustnessOperator` and identified by its constant ``shortName``. The operator lists the quantity values it reads for an objective (``getInputs``: quantity, scenario, voxels and the probability of the scenario), computes the robust value (``evaluate``, penalty included) and the derivative with respect to each of these values (``gradient``), and for constraints reduces them to the vector the constraint is evaluated on (``reduce``). :class:`matRad_OptimizationProblem` therefore contains no case distinction over the settings: ``getRobustTerms`` assembles the objectives or constraints of the cst into terms (one per function, one for all objectives of a composite operator) and ``getRobustnessOperator`` returns the operator of a setting, configured with the ``useMaxApprox`` and ``p`` of the problem.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 24 20 32 10
+
+   * - ``robustness``
+     - Class
+     - pyRadPlan
+     - Computes
+     - Constraints
+   * - ``'none'``
+     - :class:`matRad_NoRobustness`
+     - ``NoRobustness``
+     - :math:`\sum_{ct} p\, f(d_{ct})` on the nominal scenario of each CT scenario used for optimization (without weights); constraints on the nominal scenario of the first of them
+     - yes
+   * - ``'STOCH'`` (``'expected_value'``)
+     - :class:`matRad_ExpectedValueRobustness`
+     - ``ExpectedValue``
+     - :math:`\sum_s \pi_s\, p\, f(d_s)`, the expectation over the scenarios used for optimization with the scenario probabilities :math:`\pi_s`
+     - no
+   * - ``'PROB'``
+     - :class:`matRad_ProbabilisticRobustness`
+     - no counterpart
+     - :math:`p\, f(E[d])` on the expected dose plus the integral variance of the structure divided by its number of voxels (see :ref:`above <optimization_quantities>`); constraints on the expected dose without variance
+     - yes
+   * - ``'VWWC'`` (``'voxel_worst_case'``)
+     - :class:`matRad_VoxelWorstCaseRobustness`
+     - ``VoxelWorstCase``
+     - :math:`p\, f(\tilde d)` with the voxel-wise worst case :math:`\tilde d_i`: the minimum over the scenarios in targets, the maximum in all other structures
+     - yes
+   * - ``'VWWC_INV'`` (``'voxel_worst_case_inverted'``)
+     - :class:`matRad_InvertedVoxelWorstCaseRobustness`
+     - ``VoxelWorstCaseInverted``
+     - as ``'VWWC'`` with the reductions swapped: maximum over the scenarios in targets, minimum in all other structures
+     - yes
+   * - ``'OWC'`` (``'objective_worst_case'``)
+     - :class:`matRad_ObjectiveWorstCaseRobustness`
+     - ``ObjectiveWorstCase``
+     - :math:`\max_s\, p\, f(d_s)`, the (smooth) maximum of the objective over the scenarios
+     - no
+   * - ``'COWC'`` (``'composite_worst_case'``)
+     - :class:`matRad_CompositeWorstCaseRobustness`
+     - ``CompositeWorstCase``
+     - :math:`\max_s \sum_j p_j\, f_j(d_s)`, the (smooth) maximum over the scenarios of the sum over all objectives with this setting
+     - no
+
+Here :math:`f` is the objective function, :math:`p` its penalty and :math:`d_s` the value of its quantity in scenario :math:`s`. The scenario probabilities of ``'STOCH'`` are used as they are, they are not normalized to sum to one (pyRadPlan normalizes them, so the objective differs by that constant). Constraints can only use the settings marked in the last column, which are also the ones listed in ``availableRobustness`` of :class:`DoseConstraints.matRad_DoseConstraint`; the others raise an error. The jacobian of a ``'VWWC'`` or ``'VWWC_INV'`` constraint is projected for each voxel with the scenario that is its worst case, and the structure of the jacobian covers the bixels influencing the voxels in these scenarios. Both voxel-wise worst case operators need the voxels of the scenarios to correspond to each other and therefore raise an error if the scenarios belong to different CT scenarios (4D optimization). Structures that are neither ``'TARGET'`` nor ``'OAR'`` (e.g. ``'EXTERNAL'``) are treated like organs at risk, with a warning.
+
+The maximum of ``'OWC'`` and ``'COWC'`` is replaced by a smooth approximation, :func:`matRad_RobustnessOperator.smoothMax`, selected by the property ``useMaxApprox`` of the optimization problem: ``'logsumexp'`` (default), ``'pnorm'`` (with the exponent ``p`` of the problem, default 30) or ``'none'`` for the exact maximum. An unknown value warns and uses the exact maximum. The ``'pnorm'`` approximation uses the exact maximum if the maximum value is not positive, and ``'COWC'`` does so for both approximations as long as the summed objective of every scenario is not positive.
+
+The robustness setting is stored with the matRad name. The pyRadPlan names in brackets are accepted on assignment (``matRad_RobustnessOperator.resolveName`` ignores the case if there is no exact match) and are converted, as long as the class of the objective or constraint lists the setting in ``availableRobustness``::
+
+   cst{2,6}{1}.robustness = 'objective_worst_case';  % stored as 'OWC'
+
+Adding a robustness operator
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A new operator is a subclass of :class:`matRad_RobustnessOperator` that defines the constant properties ``shortName``, ``aliases`` (a cell array, possibly empty) and ``scope`` (``'objective'`` if it acts on one function, ``'composite'`` for one term over all functions with this setting) and implements ``evaluate`` and ``gradient``. By default the inputs of the operator are the quantity of the function on all scenarios used for optimization, each on the contour of its CT scenario; operators that need other values override ``getInputs``. An operator that can be used for constraints also implements ``reduce`` and returns ``true`` from ``supportsConstraints``. The registry (``matRad_RobustnessOperator.getAvailableOperators``) searches the robustness folder, including its subfolders, and the user folders (``matRad_cfg.userfolders``), so a class in a user folder is found without further registration. To select the operator for a function, its ``shortName`` also has to be returned by the static method ``availableRobustness`` of the objective or constraint class (the dose objectives list all settings of the table above, the dose constraints the ones for constraints); a custom objective or constraint class can override it. :class:`matRad_ObjectiveWorstCaseRobustness` is a compact example of an operator for objectives and :class:`matRad_VoxelWorstCaseRobustness` one with a reduction for constraints.
+
+Correspondence with pyRadPlan
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The operators follow the ``RobustnessOperator`` classes of `pyRadPlan <https://github.com/e0404/pyRadPlan>`_, as listed in the table above, with two differences that are not just naming:
+
+- pyRadPlan's ``ExpectedQuantity`` evaluates the objective on the scenario mean of the quantity and has no variance term. matRad has no counterpart; it is not an alias of ``'PROB'``.
+- matRad's ``'PROB'`` evaluates the objective on the expected dose and adds the integral variance computed from the covariance (Omega) matrices. pyRadPlan has no single operator for it; its closest counterpart is ``ExpectedQuantity`` together with a ``Variance`` objective, see the table in :ref:`optimization_quantities`.
+
 DVH constraints and the adaptive logistic approximation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
