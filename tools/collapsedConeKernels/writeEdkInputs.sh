@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-outDir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/egsinp"
+# usage: writeEdkInputs.sh [histories] [outputDir]
 histories="${1:-10000000}"
-energies=(0.25 0.5 1.0 1.5 2.0 3.0 4.0 5.0 6.0)
+outDir="${2:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/egsinp}"
+# New energies are appended at the end, so that the random number seeds of
+# the existing inputs (assigned in this order) do not change.
+energies=(0.25 0.5 1.0 1.5 2.0 3.0 4.0 5.0 6.0 0.1 0.15 8.0 10.0 12.0 15.0 18.0 20.0 25.0)
 
 mkdir -p "$outDir"
 seed=1

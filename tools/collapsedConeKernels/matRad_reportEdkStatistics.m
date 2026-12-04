@@ -8,7 +8,7 @@ function stats = matRad_reportEdkStatistics(edk, numOuterShells)
 %
 % input:
 %   edk:            struct array of kernels as returned by
-%                   matRad_readEdkListing or matRad_combineEdkSpectrum
+%                   matRad_readEdkListing
 %   numOuterShells: (optional) number of outermost radial shells for the
 %                   scatter uncertainty report. Default: 3
 %

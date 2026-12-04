@@ -10,3 +10,4 @@ build/
 
 
 matRad/doseCalc/collapsedCone/*.mex*
+tools/collapsedConeKernels/egsinp/

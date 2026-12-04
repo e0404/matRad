@@ -23,7 +23,7 @@ aA = linspace(0.2, 1.5, 16);
 wB = linspace(0.03, 0.01, 16);
 aB = linspace(0.002, 0.02, 16);
 
-function test_referenceDoseFiniteAndNonNegative
+function test_transportDoseFiniteAndNonNegative
 [terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
 dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB]);
 assertEqual(size(dose), size(terma));
@@ -31,7 +31,37 @@ assertTrue(all(isfinite(dose(:))));
 assertTrue(all(dose(:) >= 0));
 assertTrue(any(dose(:) > 0));
 
-function test_mexMatchesReference
+function test_transportAnalyticLine
+% One source voxel and one direction along the first array axis: the
+% deposit of each component follows the recursion along a single line
+dims = [20 3 3];
+terma = zeros(dims);
+terma(4, 2, 2) = 2;
+rho = ones(dims);
+rho(10:end, :, :) = 0.5;
+rho(15, :, :) = 0;
+s = 2;
+w = [0.3; 0.1];
+a = [0.4; 0.05];
+dose = matRad_collapsedConeTransport(terma, rho, [s 1 1], [1; 0; 0], w, a);
+
+expected = zeros(dims(1), 1);
+for c = 1:2
+    x = a(c) * s * squeeze(rho(:, 2, 2));
+    g = ones(size(x));
+    g(x > 0) = (1 - exp(-x(x > 0))) ./ x(x > 0);
+    expected(4) = expected(4) + terma(4, 2, 2) * w(c) * (1 - g(4));
+    flow = terma(4, 2, 2) * w(c) * (1 - exp(-x(4)));
+    for i = 5:dims(1)
+        expected(i) = expected(i) + flow * g(i);
+        flow = flow * exp(-x(i));
+    end
+end
+assertElementsAlmostEqual(dose(:, 2, 2), expected, 'absolute', 1e-14 * max(expected));
+dose(:, 2, 2) = 0;
+assertEqual(dose, zeros(dims));
+
+function test_mexMatchesTransport
 if exist('matRad_collapsedConeMex', 'file') ~= 3
     moxunit_throw_test_skipped_exception('matRad_collapsedConeMex not compiled');
 end
@@ -64,69 +94,65 @@ assertTrue(isa(doseMex, 'single'));
 assertElementsAlmostEqual(double(doseMex), doseRef, 'absolute', 1e-5 * max(doseRef(:)));
 assertExceptionThrown(@() matRad_collapsedConeMex(single(terma), rho, voxelSize, dirs, [wA; wB], [aA; aB]));
 
-function test_batchedMatchesReference
-[terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
-relTol = 1e-12;
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB]);
-doseBatched = matRad_collapsedConeTransportBatched(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB]);
-assertEqual(size(doseBatched), size(terma));
-assertElementsAlmostEqual(doseBatched, doseRef, 'absolute', relTol * max(doseRef(:)));
-
-origin = [5 -3 7];
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
-doseBatched = matRad_collapsedConeTransportBatched(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
-assertElementsAlmostEqual(doseBatched, doseRef, 'absolute', relTol * max(doseRef(:)));
-
-function test_batchedSparseTermaAndZeroWeights
+function test_transportZeroWeightsAndTerma
+% Components with zero weight must not contribute, i.e. give the same dose
+% as leaving out their directions
 [terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
 terma(:) = 0;
 terma(6:8, 7:10, 5:7) = 1 + reshape(1:36, [3 4 3]) / 36;
 wB(1:3:end) = 0;
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [2 0 -4]);
-doseBatched = matRad_collapsedConeTransportBatched(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [2 0 -4]);
-assertElementsAlmostEqual(doseBatched, doseRef, 'absolute', 1e-12 * max(doseRef(:)));
+keep = wB ~= 0;
+origin = [2 0 -4];
+doseAll = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
+doseSplit = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, wA, aA, origin) + ...
+            matRad_collapsedConeTransport(terma, rho, voxelSize, dirs(:, keep), wB(keep), aB(keep), origin);
+assertElementsAlmostEqual(doseAll, doseSplit, 'absolute', 1e-12 * max(doseAll(:)));
 
-doseBatched = matRad_collapsedConeTransportBatched(zeros(size(terma)), rho, voxelSize, dirs, [wA; wB], [aA; aB]);
-assertEqual(doseBatched, zeros(size(terma)));
+dose = matRad_collapsedConeTransport(zeros(size(terma)), rho, voxelSize, dirs, [wA; wB], [aA; aB]);
+assertEqual(dose, zeros(size(terma)));
 
-function test_batchedPlanarArray
+function test_transportPlanarArray
+% With directions in the plane of the array, every slice of a volume is
+% transported independently, so a planar array equals one of its slices
+[terma, rho, voxelSize, ~, wA, aA, wB, aB] = helper_heterogeneousInput();
+phi = (0:7) * 45 + 10;
+dirs = [cosd(phi); sind(phi); zeros(size(phi))];
+w = [wA(1:8); wB(1:8)];
+a = [aA(1:8); aB(1:8)];
+dosePlanar = matRad_collapsedConeTransport(terma(:, :, 3), rho(:, :, 3), voxelSize, dirs, w, a);
+doseVolume = matRad_collapsedConeTransport(repmat(terma(:, :, 3), [1 1 3]), repmat(rho(:, :, 3), [1 1 3]), voxelSize, dirs, w, a);
+assertEqual(size(dosePlanar), size(terma(:, :, 3)));
+assertElementsAlmostEqual(dosePlanar, doseVolume(:, :, 2), 'absolute', 1e-12 * max(dosePlanar(:)));
+
+function test_transportSinglePrecision
 [terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
-terma = terma(:, :, 3);
-rho = rho(:, :, 3);
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB]);
-doseBatched = matRad_collapsedConeTransportBatched(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB]);
-assertEqual(size(doseBatched), size(terma));
-assertElementsAlmostEqual(doseBatched, doseRef, 'absolute', 1e-12 * max(doseRef(:)));
-
-function test_batchedSinglePrecision
-[terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
-doseSingle = matRad_collapsedConeTransportBatched(single(terma), single(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseDouble = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseSingle = matRad_collapsedConeTransport(single(terma), single(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
 assertTrue(isa(doseSingle, 'single'));
 assertEqual(size(doseSingle), size(terma));
-assertElementsAlmostEqual(double(doseSingle), doseRef, 'absolute', 1e-5 * max(doseRef(:)));
+assertElementsAlmostEqual(double(doseSingle), doseDouble, 'absolute', 1e-5 * max(doseDouble(:)));
 
-function test_batchedGpuArray
+function test_transportGpuArray
 if ~helper_gpuAvailable()
     moxunit_throw_test_skipped_exception('No GPU available.');
 end
 [terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
 wB(1:3:end) = 0;
-doseRef = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseCpu = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
 
-doseGpu = matRad_collapsedConeTransportBatched(gpuArray(terma), gpuArray(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseGpu = matRad_collapsedConeTransport(gpuArray(terma), gpuArray(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
 assertTrue(isa(doseGpu, 'gpuArray'));
 assertEqual(matRad_underlyingTypeCompat(doseGpu), 'double');
-assertElementsAlmostEqual(gather(doseGpu), doseRef, 'absolute', 1e-12 * max(doseRef(:)));
+assertElementsAlmostEqual(gather(doseGpu), doseCpu, 'absolute', 1e-12 * max(doseCpu(:)));
 
 % the device follows either input
-doseGpu = matRad_collapsedConeTransportBatched(terma, gpuArray(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseGpu = matRad_collapsedConeTransport(terma, gpuArray(rho), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
 assertTrue(isa(doseGpu, 'gpuArray'));
-assertElementsAlmostEqual(gather(doseGpu), doseRef, 'absolute', 1e-12 * max(doseRef(:)));
+assertElementsAlmostEqual(gather(doseGpu), doseCpu, 'absolute', 1e-12 * max(doseCpu(:)));
 
-doseGpu = matRad_collapsedConeTransportBatched(gpuArray(single(terma)), gpuArray(single(rho)), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
+doseGpu = matRad_collapsedConeTransport(gpuArray(single(terma)), gpuArray(single(rho)), voxelSize, dirs, [wA; wB], [aA; aB], [5 -3 7]);
 assertEqual(matRad_underlyingTypeCompat(doseGpu), 'single');
-assertElementsAlmostEqual(double(gather(doseGpu)), doseRef, 'absolute', 1e-5 * max(doseRef(:)));
+assertElementsAlmostEqual(double(gather(doseGpu)), doseCpu, 'absolute', 1e-5 * max(doseCpu(:)));
 
 function tf = helper_gpuAvailable()
 tf = false;
@@ -136,9 +162,9 @@ catch
     tf = false;
 end
 
-function test_batchedInvalidKernelSize
+function test_transportInvalidKernelSize
 [terma, rho, voxelSize, dirs, wA, aA] = helper_heterogeneousInput();
-assertExceptionThrown(@() matRad_collapsedConeTransportBatched(terma, rho, voxelSize, dirs, wA(1:3), aA(1:3)));
+assertExceptionThrown(@() matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, wA(1:3), aA(1:3)));
 
 function test_subVolumeConsistency
 [terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();

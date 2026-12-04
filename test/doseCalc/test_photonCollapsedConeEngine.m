@@ -27,19 +27,32 @@ pln.propDoseCalc.scatterCutOff = 50;
 pln.propDoseCalc.enableDijSampling = false;
 stf = matRad_generateStf(ct, cst, pln);
 
-function fileName = helper_shortRangeKernel(numPolarAngles)
-edges = linspace(0, 180, numPolarAngles + 1);
-cosEdges = cosd(edges);
-solidAngle = (cosEdges(1:end - 1) - cosEdges(2:end)) / 2;
-ccKernel.fit.numPolarAngles = numPolarAngles;
-ccKernel.fit.polarEdges = edges;
-ccKernel.fit.polarAngles = acosd(0.5 * (cosEdges(1:end - 1) + cosEdges(2:end)));
-ccKernel.fit.A = 0.6 * solidAngle;
-ccKernel.fit.a = 5 * ones(1, numPolarAngles);
-ccKernel.fit.B = 0.3 * solidAngle;
-ccKernel.fit.b = 3 * ones(1, numPolarAngles);
-fileName = fullfile(helper_temporaryFolder('matRad_test_CCC'), 'shortRangeKernel.mat');
-save(fileName, 'ccKernel');
+function [edkDatabase, spectrum] = helper_shortRangeDatabase()
+% Database with a single 1 MeV kernel whose primary and scatter components
+% are exponentials of short range (2 and 1 1/mm) with a polar distribution
+% proportional to the solid angle (energy fractions 0.6 and 0.3)
+angleEdges = 0:3.75:180;
+radiusEdges = [0:0.25:5 6:20 25:5:100];
+solidAngle = (cosd(angleEdges(1:end - 1)) - cosd(angleEdges(2:end)))' / 2;
+shell = @(att) exp(-att * radiusEdges(1:end - 1)) - exp(-att * radiusEdges(2:end));
+kernel.energy = 1;
+kernel.angleEdges = angleEdges;
+kernel.radiusEdges = radiusEdges;
+kernel.primary = 0.6 * solidAngle * shell(2);
+kernel.scatter = 0.3 * solidAngle * shell(1);
+edkDatabase.meta.description = 'synthetic short range kernel';
+edkDatabase.kernels = kernel;
+edkDatabase.attenuation = struct('energy', [0.1; 10], 'muRho', [0.17; 0.022]);
+spectrum = struct('energy', 1, 'fluence', 1);
+
+function spectrum = helper_genericSpectrum()
+machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
+spectrum = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+
+function machine = helper_removeSpectrum(machine)
+if isfield(machine.data, 'energySpectrum')
+    machine.data = rmfield(machine.data, 'energySpectrum');
+end
 
 function test_getCCCEngineFromPln
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
@@ -59,21 +72,62 @@ assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 pln = struct('radiationMode', 'protons', 'machine', 'Generic');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
-pln.propDoseCalc.kernelFile = fullfile(tempdir(), 'matRad_noSuchKernel.mat');
+pln.propDoseCalc.kernelDatabase = fullfile(tempdir(), 'matRad_noSuchKernelDatabase.mat');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 
-function test_kernelData
-fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelFile();
-kernel = DoseEngines.matRad_PhotonCollapsedConeEngine.loadKernel(fileName, 12);
+function test_kernelFromDatabase
+fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
+spectrum = helper_genericSpectrum();
+kernel = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5);
 assertEqual(numel(kernel.A), 12);
 assertTrue(all(kernel.A >= 0 & kernel.B >= 0 & kernel.a > 0 & kernel.b > 0));
 total = sum(kernel.A + kernel.B);
 assertTrue(total > 0.9 && total < 1);
-kernel6 = DoseEngines.matRad_PhotonCollapsedConeEngine.loadKernel(fileName, 6);
+kernel6 = matRad_getCollapsedConeKernel(fileName, spectrum, 6, 1.5);
 assertElementsAlmostEqual(sum(kernel6.A + kernel6.B), total, 'relative', 1e-10);
-kernel2 = DoseEngines.matRad_PhotonCollapsedConeEngine.loadKernel(fileName, 12, 2);
+kernel2 = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 2);
 assertEqual(size(kernel2.B), [2 12]);
 assertElementsAlmostEqual(sum(kernel2.A) + sum(kernel2.B(:)), total, 'relative', 1e-10);
+
+function test_kernelCacheAndInputs
+% The fit is cached for identical inputs, a database struct gives the same
+% kernel as its file and a harder spectrum gives a different kernel
+fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
+spectrum = helper_genericSpectrum();
+[kernel, info] = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 1, 200);
+assertEqual(matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 1, 200), kernel);
+data = load(fileName, 'edkDatabase');
+assertEqual(matRad_getCollapsedConeKernel(data.edkDatabase, spectrum, 12, 1.5, 1, 200), kernel);
+assertEqual(kernel.minRadius, 1.5);
+assertEqual(kernel.scatterMaxRadius, 200);
+
+harder = spectrum;
+harder.fluence = spectrum.fluence .* spectrum.energy;
+[kernelHard, infoHard] = matRad_getCollapsedConeKernel(fileName, harder, 12, 1.5, 1, 200);
+assertFalse(isequal(kernelHard.b, kernel.b));
+meanEnergy = @(i) sum(i.kernelWeights .* i.kernelEnergies);
+assertTrue(meanEnergy(infoHard) > meanEnergy(info));
+
+function test_combineSpectrumWeights
+data = load(DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase(), 'edkDatabase');
+db = data.edkDatabase;
+energies = [db.kernels.energy];
+% a bin between two kernel energies is distributed linearly
+[poly, info] = matRad_combineCollapsedConeKernel(db, struct('energy', 0.75, 'fluence', 1));
+assertEqual(info.kernelEnergies, energies);
+expectedWeights = zeros(size(energies));
+expectedWeights(energies == 0.5 | energies == 1) = 0.5;
+assertElementsAlmostEqual(info.kernelWeights, expectedWeights, 'absolute', 1e-14);
+ix = find(expectedWeights);
+assertElementsAlmostEqual(poly.primary, 0.5 * (double(db.kernels(ix(1)).primary) + double(db.kernels(ix(2)).primary)), 'absolute', 1e-15);
+assertEqual(info.termaAboveRange, 0);
+% bins above the database range are reported and use the highest energy
+[~, info] = matRad_combineCollapsedConeKernel(db, struct('energy', [3 30], 'fluence', [1 1]));
+assertElementsAlmostEqual(info.termaAboveRange, info.termaWeight(2), 'relative', 1e-14);
+assertTrue(info.kernelWeights(end) > info.termaWeight(2) - 1e-14);
+assertElementsAlmostEqual(sum(info.kernelWeights), 1, 'relative', 1e-14);
+assertExceptionThrown(@() matRad_combineCollapsedConeKernel(db, struct('energy', [1 2], 'fluence', [1 -1])));
+assertExceptionThrown(@() matRad_combineCollapsedConeKernel(db, struct('energy', [1 2], 'fluence', 1)));
 
 function test_dijSmallBox
 [ct, cst, pln, stf] = helper_waterBox(16, 6, 4, 12);
@@ -128,7 +182,8 @@ assertElementsAlmostEqual(doseMex.physicalDose, doseRef.physicalDose, 'absolute'
 
 function test_shortRangeKernelCentralAxis
 [ct, cst, pln, stf] = helper_waterBox(30, 6, 10, 20);
-pln.propDoseCalc.kernelFile = helper_shortRangeKernel(4);
+[pln.propDoseCalc.kernelDatabase, pln.propDoseCalc.energySpectrum] = helper_shortRangeDatabase();
+pln.propDoseCalc.numPolarAngles = 4;
 pln.propDoseCalc.scatterCutOff = 20;
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 resultGUI = engine.calcDoseForward(ct, cst, stf, ones(sum([stf.totalNumOfBixels]), 1));
@@ -157,8 +212,8 @@ assertElementsAlmostEqual(dose, reference, 'relative', 0.01);
 
 function test_hardeningFit
 machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
-fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelFile();
-kernel = DoseEngines.matRad_PhotonCollapsedConeEngine.loadKernel(fileName, 12);
+fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
+kernel = matRad_getCollapsedConeKernel(fileName, helper_genericSpectrum(), 12, 2.5, 1, 200);
 [mu0, beta] = DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardening(kernel, machine, 5, 100);
 assertTrue(mu0 > 0 && beta > 0);
 depths = [30 100 200 300];
@@ -182,24 +237,49 @@ machine = matRad_loadMachine(pln);
 assertEqual(engine.hardeningBeta, 0);
 assertEqual(engine.hardeningMu0, machine.data.m);
 
-function test_kernelEnergyMismatch
+function test_energySpectrumSelection
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
-machine = matRad_loadMachine(pln);
-fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelFile();
-data = load(fileName, 'ccKernel');
-[ok, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.checkKernelEnergy(data.ccKernel.meta, machine);
-assertTrue(ok);
-assertTrue(isempty(msg));
+machine = helper_removeSpectrum(matRad_loadMachine(pln));
+matRad_cfg = MatRad_Config.instance();
+spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
 
+% 6 MV machine without spectrum: the 6 MV spectrum of ompMC
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+assertFalse(isempty(msg));
+assertEqual(spectrum, matRad_readEgsnrcSpectrum(spectrumFile));
+
+% spectrum of the machine, overruled by a given spectrum or spectrum file
+machine.data.energySpectrum = struct('energy', [1 2], 'fluence', [1 1]);
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+assertTrue(isempty(msg));
+assertEqual(spectrum, machine.data.energySpectrum);
+given = struct('energy', 3, 'fluence', 1);
+assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(given, machine), given);
+assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(spectrumFile, machine), ...
+            matRad_readEgsnrcSpectrum(spectrumFile));
+
+% other energies need a spectrum
+machine = helper_removeSpectrum(machine);
 machine.data.energy = 10;
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+assertTrue(isempty(spectrum));
+assertFalse(isempty(msg));
+assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+pln.propDoseCalc.energySpectrum = given;
+assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
 
-ccKernel = data.ccKernel;
-ccKernel.meta.nominalEnergy = 10;
-kernelFile = fullfile(helper_temporaryFolder('matRad_test_CCC'), 'kernel10MV.mat');
-save(kernelFile, 'ccKernel');
+function test_energySpectrumUsedByEngine
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
-pln.propDoseCalc.kernelFile = kernelFile;
+pln.propDoseCalc.energySpectrum = struct('energy', 2, 'fluence', 1);
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+info = engine.kernelSpectrumInfo;
+assertEqual(info.kernelWeights, double(info.kernelEnergies == 2));
+assertEqual(engine.kernel.minRadius, 3);
+
+pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
 
@@ -258,3 +338,24 @@ for ctScen = 1:2
     assertElementsAlmostEqual(resultGUI.phaseDose{ctScen}, doseDij, 'absolute', 1e-10 * max(doseDij(:)));
 end
 assertTrue(max(abs(resultGUI.phaseDose{2}(:) - resultGUI.phaseDose{1}(:))) > 1e-3 * max(resultGUI.phaseDose{1}(:)));
+
+function test_shiftScenarioBeamForward
+% The beam level forward path has to reproduce dij * w in every setup and
+% range scenario and return one weight per bixel
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+ct.cubeHU{1}(5:6, :, :) = -700;
+model = matRad_WorstCaseScenarios(ct);
+pln.multScen = model;
+pln.propDoseCalc.beamForward = true;
+pln.propDoseCalc.scatterCutOff = 1000;
+pln.propDoseCalc.geometricLateralCutOff = 1000;
+dij = matRad_calcDoseInfluence(ct, cst, stf, pln);
+w = linspace(0.5, 1.5, dij.totalNumOfBixels)';
+resultGUI = matRad_calcDoseForward(ct, cst, stf, pln, w);
+assertElementsAlmostEqual(resultGUI.w, w);
+for s = 1:model.totNumScen
+    scenIx = model.scenNum2scenIx(s);
+    doseDij = reshape(full(dij.physicalDose{scenIx} * w), dij.doseGrid.dimensions);
+    doseFwd = resultGUI.(sprintf('physicalDose_scen%d', s));
+    assertElementsAlmostEqual(doseFwd, doseDij, 'absolute', 1e-10 * max(doseDij(:)));
+end
