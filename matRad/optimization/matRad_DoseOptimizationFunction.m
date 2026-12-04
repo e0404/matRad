@@ -62,8 +62,19 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
         end
 
         function obj = set.robustness(obj, robustness)
+            % accepts the robustness settings in availableRobustness and the
+            % aliases of their robustness operators (e.g. the pyRadPlan name
+            % 'expected_value' for 'STOCH', see matRad_RobustnessOperator),
+            % which are stored as the setting they refer to
             matRad_cfg = MatRad_Config.instance();
-            if ischar(robustness) && any(strcmp(robustness, obj.availableRobustness()))
+            available = obj.availableRobustness();
+            if ischar(robustness) && ~any(strcmp(robustness, available))
+                [shortName, isKnown] = matRad_RobustnessOperator.resolveName(robustness);
+                if isKnown
+                    robustness = shortName;
+                end
+            end
+            if ischar(robustness) && any(strcmp(robustness, available))
                 obj.robustness = robustness;
             else
                 matRad_cfg.dispError('Invalid robustness setting!');

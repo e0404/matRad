@@ -1,9 +1,9 @@
-function c = matRad_constraintFunctions(optiProb,w,dij,cst)
-% matRad IPOPT callback: constraint function for inverse planning 
-% supporting max dose constraint, min dose constraint, min mean dose constraint, 
-% max mean dose constraint, min EUD constraint, max EUD constraint, 
-% max DVH constraint, min DVH constraint 
-% 
+function c = matRad_constraintFunctions(optiProb, w, dij, cst)
+% matRad IPOPT callback: constraint function for inverse planning
+% supporting max dose constraint, min dose constraint, min mean dose constraint,
+% max mean dose constraint, min EUD constraint, max EUD constraint,
+% max DVH constraint, min DVH constraint
+%
 % call:
 %   c = matRad_constraintFunctions(optiProb,w,dij,cst)
 %
@@ -32,122 +32,17 @@ function c = matRad_constraintFunctions(optiProb,w,dij,cst)
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-
-matRad_cfg = MatRad_Config.instance();
-
 % get current quantities, d.(quantityName){scen}
-optiProb.BP.compute(dij,w);
+optiProb.BP.compute(dij, w);
 d = optiProb.BP.GetResult();
 
-% get the used scenarios
-useScen  = optiProb.BP.scenarios;
-scenProb = optiProb.BP.scenarioProb;
-
-% retrieve matching 4D scenarios
-fullScen = cell(ndims(dij.physicalDose),1);
-[fullScen{:}] = ind2sub(size(dij.physicalDose),useScen);
-contourScen = fullScen{1};
-
-% first nominal scenario, used for constraints without robustness
-ixNominal = optiProb.BP.nominalCtScenarios(1);
-
-% Initializes constraints
+% every constraint is evaluated on the vector its robustness operator
+% reduces its inputs to (matRad_RobustnessOperator.reduce)
 c = [];
-
-% min/max cache for voxel-wise worst case, per quantity
-dTmp = struct();
-
-% compute objective function for every VOI.
-for  i = 1:size(cst,1)
-   
-   % Only take OAR or target VOI.
-   if ~isempty(cst{i,4}{1}) && any(strcmp(cst{i,3},{'OAR','TARGET','EXTERNAL'}))
-      
-      % loop over the number of constraints for the current VOI
-      for j = 1:numel(cst{i,6})
-         
-         constraint = cst{i,6}{j};
-         
-         % only perform computations for constraints
-         if isa(constraint,'DoseConstraints.matRad_DoseConstraint')
-            
-            quantityName = optiProb.BP.getEvaluatedQuantityName(constraint);
-            dQ = d.(quantityName);
-
-            % retrieve the robustness type
-            robustness = constraint.robustness;
-            
-            switch robustness
-               case 'none' % nominal dose
-                   d_i = dQ{useScen(ixNominal)}(cst{i,4}{contourScen(ixNominal)});
-                   c = [c; constraint.computeDoseConstraintFunction(d_i)];
-
-               case 'PROB' % expected dose of the first CT scenario or of all CT scenarios
-                   [probScen,probVoxels] = optiProb.BP.getProbabilisticEvaluation(dij,cst{i,4});
-                   d_i = dQ{probScen(1)}(probVoxels{1});
-                   c = [c; constraint.computeDoseConstraintFunction(d_i)];
-                  
-               case 'VWWC'  % voxel-wise worst case - takes minimum dose in TARGET and maximum in OAR
-                  contourIx = unique(contourScen);
-                  if ~isscalar(contourIx)
-                     % voxels need to be tracked through the 4D CT,
-                     % not yet implemented
-                     matRad_cfg.dispError('4D VWWC optimization is currently not supported');
-                  end
-                  
-                  % prepare min/max dose vector
-                  if ~isfield(dTmp,quantityName)
-                     dTmp.(quantityName) = [dQ{useScen}];
-                  end
-                  
-                  d_Scen = dTmp.(quantityName)(cst{i,4}{contourIx},:);
-                  
-                  d_max = max(d_Scen,[],2);
-                  d_min = min(d_Scen,[],2);
-                  
-                  if isequal(cst{i,3},'OAR')
-                     d_i = d_max;
-                  elseif isequal(cst{i,3},'TARGET')
-                     d_i = d_min;
-                  end
-                  
-                  c = [c; constraint.computeDoseConstraintFunction(d_i)];
-                  
-               case 'VWWC_INV'  %inverse voxel-wise conformitiy - takes maximum dose in TARGET and minimum in OAR
-                  contourIx = unique(contourScen);
-                  if ~isscalar(contourIx)
-                     % voxels need to be tracked through the 4D CT,
-                     % not yet implemented
-                     matRad_cfg.dispError('4D inverted VWWC optimization is currently not supported');
-                  end
-                  
-                  % prepare min/max dose vector
-                  if ~isfield(dTmp,quantityName)
-                     dTmp.(quantityName) = [dQ{useScen}];
-                  end
-                  
-                  d_Scen = dTmp.(quantityName)(cst{i,4}{contourIx},:);
-                  d_max = max(d_Scen,[],2);
-                  d_min = min(d_Scen,[],2);
-                  
-                  if isequal(cst{i,3},'OAR')
-                     d_i = d_min;
-                  elseif isequal(cst{i,3},'TARGET')
-                     d_i = d_max;
-                  end
-                  
-                  c = [c; constraint.computeDoseConstraintFunction(d_i)];   
-               otherwise
-                  matRad_cfg.dispError('Robustness setting %s not yet supported!',constraint.robustness);
-            end
-            
-            
-         end
-         
-      end % if we are a constraint
-      
-   end % over all defined constraints & objectives
-   
-end % if structure not empty and oar or target
-
-end % over all structures
+terms = optiProb.getRobustTerms(dij, cst, 'constraint');
+for t = 1:numel(terms)
+    entry = terms(t).entries(1);
+    values = optiProb.getRobustTermValues(d, terms(t));
+    dReduced = terms(t).operator.reduce(entry, values{1});
+    c = [c; entry.optiFunc.computeDoseConstraintFunction(dReduced)]; %#ok<AGROW>
+end
