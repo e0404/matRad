@@ -283,6 +283,33 @@ cst{2, 6}{end + 1} = helper_function(DoseConstraints.matRad_MinMaxDose(0, 0.6, '
 J = optiProb.matRad_constraintJacobian(w, dij, cst);
 assertEqual(size(J), [4 3]);
 
+function test_voxelWorstCaseConstraintJacobian
+% regression: the jacobian of a voxel-wise worst case constraint takes each
+% voxel from the scenario its worst case comes from (it was projected in the
+% nominal scenario only), and the jacobian structure covers the influence in
+% all scenarios (it was taken from dij scenario 1 only)
+[optiProb, dij, cst, w] = helper_problem();
+% bixel 3 does not influence the OAR in scenario 1, but in scenario 2
+dij.physicalDose{1}(4:6, 3) = 0;
+cst{1, 6} = {DoseObjectives.matRad_SquaredDeviation(100, 1.5), ...
+             helper_function(DoseConstraints.matRad_MinMaxDose(1, 3, 'voxelwise'), 'VWWC_INV')};
+cst{2, 6} = {helper_function(DoseConstraints.matRad_MinMaxDose(0, 0.6, 'voxelwise'), 'VWWC'), ...
+             helper_function(DoseConstraints.matRad_MinMaxMeanDose(0, 0.5), 'VWWC')};
+optiProb.BP.instantiateQuantities(cst);
+
+J = full(optiProb.matRad_constraintJacobian(w, dij, cst));
+c = @(x) optiProb.matRad_constraintFunctions(x, dij, cst);
+assertEqual(size(J), [numel(c(w)) numel(w)]);
+for k = 1:size(J, 1)
+    fd = helper_finiteDifferenceVector(@(x) helper_select(c(x), k), w);
+    assertElementsAlmostEqual(J(k, :)', fd, 'absolute', 1e-6);
+end
+
+jacobStruct = full(optiProb.matRad_getJacobianStructure(w, dij, cst));
+assertEqual(size(jacobStruct), size(J));
+assertTrue(all(J(:) == 0 | jacobStruct(:) ~= 0));
+assertTrue(any(J(4:end, 3) ~= 0));
+
 function test_setterAcceptsAliases
 obj = DoseObjectives.matRad_SquaredDeviation(10, 1);
 obj.robustness = 'expected_value';
@@ -303,6 +330,9 @@ assertExceptionThrown(@() helper_setRobustness(obj, 'foo'), 'matRad:Error');
 
 function obj = helper_setRobustness(obj, robustness)
 obj.robustness = robustness;
+
+function v = helper_select(x, k)
+v = x(k);
 
 function optiFunc = helper_function(optiFunc, robustness)
 optiFunc.robustness = robustness;

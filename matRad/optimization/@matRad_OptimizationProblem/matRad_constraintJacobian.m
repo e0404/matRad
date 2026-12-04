@@ -38,14 +38,12 @@ optiProb.BP.compute(dij, w);
 d = optiProb.BP.GetResult();
 
 % voxel-wise constraint jacobians: one block per constraint and input of its
-% robustness operator, projected onto the weights in the scenario
-% scenarioUsed. The jacobian w.r.t. input k is selectors{k} .* (jacobian
-% w.r.t. the reduced vector), see matRad_RobustnessOperator.reduce.
+% robustness operator, projected onto the weights in the scenario of the
+% input (e.g. for the voxel-wise worst case, each voxel in the scenario its
+% worst case comes from). The jacobian w.r.t. input k is selectors{k} .*
+% (jacobian w.r.t. the reduced vector), see matRad_RobustnessOperator.reduce.
 blocks = struct('quantityName', {}, 'scenario', {}, 'rows', {}, 'jacob', {});
 numOfConstraints = 0;
-
-% all blocks are projected in the first nominal scenario
-scenarioUsed = optiProb.BP.scenarios(optiProb.BP.nominalCtScenarios(1));
 
 terms = optiProb.getRobustTerms(dij, cst, 'constraint');
 for t = 1:numel(terms)
@@ -67,7 +65,7 @@ for t = 1:numel(terms)
         % explicit scaling of the rows: Octave does not broadcast with sparse matrices
         numOfRows = size(jacobSub, 1);
         fJacobSub(input.voxels, :) = sparse(1:numOfRows, 1:numOfRows, selectors{k}, numOfRows, numOfRows) * jacobSub;
-        blocks(end + 1) = struct('quantityName', input.quantityName, 'scenario', scenarioUsed, 'rows', rows, 'jacob', fJacobSub); %#ok<AGROW>
+        blocks(end + 1) = struct('quantityName', input.quantityName, 'scenario', input.scenario, 'rows', rows, 'jacob', fJacobSub); %#ok<AGROW>
     end
 end
 
