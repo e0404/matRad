@@ -89,31 +89,9 @@ for runVoi = 1:size(cst, 1)
         % if current voi is a target -> calculate homogeneity and conformity
         if strcmp(cst{runVoi, 3}, 'TARGET') > 0
 
-            % loop over target objectives and get the lowest dose objective
-            referenceDose = inf;
-
-            if isstruct(cst{runVoi, 6})
-                cst{runVoi, 6} = num2cell(arrayfun(@matRad_DoseOptimizationFunction.convertOldOptimizationStruct, cst{runVoi, 6}));
-            end
-
-            for runObjective = 1:numel(cst{runVoi, 6})
-                % check if this is an objective that penalizes underdosing
-                obj = cst{runVoi, 6}{runObjective};
-                if ~isa(obj, 'matRad_OptimizationFunction')
-                    try
-                        obj = matRad_DoseOptimizationFunction.createInstanceFromStruct(obj);
-                    catch ME
-                        matRad_cfg.dispWarning('Objective/Constraint not valid!\n%s', ME.message);
-                        continue
-                    end
-                end
-
-                % if strcmp(cst{runVoi,6}(runObjective).type,'square deviation') > 0 || ...
-                %    strcmp(cst{runVoi,6}(runObjective).type,'square underdosing') > 0
-                if isa(obj, 'DoseObjectives.matRad_SquaredDeviation') || isa(obj, 'DoseObjectives.matRad_SquaredUnderdosing')
-                    referenceDose = (min(obj.getDoseParameters(), referenceDose)) / pln.numOfFractions;
-                end
-            end
+            % lowest dose prescription per fraction of the target objectives
+            % that penalize underdosing
+            referenceDose = matRad_getReferenceDose(cst{runVoi, 6}, pln.numOfFractions);
 
             if referenceDose == inf
                 voiPrint = sprintf('%s%s', voiPrint, 'Warning: target has no objective that penalizes underdosage, ');
@@ -151,5 +129,43 @@ for i = 1:size(cst, 1)
         qi(i).name = cst{i, 2};
     end
 end
+
+end
+
+function referenceDose = matRad_getReferenceDose(objectives, numOfFractions)
+% lowest dose prescription per fraction of the objectives that penalize
+% underdosing (inf if there is none). Dose parameters are given for the whole
+% treatment. Only dose prescriptions are considered, i.e. objectives without
+% explicit quantity or on a dose quantity: the parameters of objectives on
+% other quantities (e.g. 'effect', 'LETxDose') are not doses.
+
+matRad_cfg = MatRad_Config.instance();
+
+doseQuantities = {'', 'physicalDose', 'RBExDose', 'constantRBExDose'};
+
+referenceDose = inf;
+
+if isstruct(objectives)
+    objectives = num2cell(arrayfun(@matRad_DoseOptimizationFunction.convertOldOptimizationStruct, objectives));
+end
+
+for runObjective = 1:numel(objectives)
+    obj = objectives{runObjective};
+    if ~isa(obj, 'matRad_OptimizationFunction')
+        try
+            obj = matRad_DoseOptimizationFunction.createInstanceFromStruct(obj);
+        catch ME
+            matRad_cfg.dispWarning('Objective/Constraint not valid!\n%s', ME.message);
+            continue
+        end
+    end
+
+    isUnderdosingObjective = isa(obj, 'DoseObjectives.matRad_SquaredDeviation') || isa(obj, 'DoseObjectives.matRad_SquaredUnderdosing');
+    if isUnderdosingObjective && any(strcmp(obj.quantity, doseQuantities))
+        referenceDose = min([referenceDose, reshape(obj.getDoseParameters(), 1, [])]);
+    end
+end
+
+referenceDose = referenceDose / numOfFractions;
 
 end

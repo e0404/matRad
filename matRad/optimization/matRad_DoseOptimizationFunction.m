@@ -3,8 +3,24 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
     % constraints.
     % This is the superclass for all objectives and constraints acting on the
     % dose, to enable easy one-line identification. It adds the dose parameter
-    % accessors and the robustness setting to the generic
-    % matRad_OptimizationFunction.
+    % accessors, the robustness setting and the optimization quantity to the
+    % generic matRad_OptimizationFunction.
+    %
+    % The property quantity selects the quantity the function acts on and how
+    % its dose parameters are understood (all refer to the whole treatment):
+    %
+    %   - quantity = '' (default, automatic): the function acts on the default
+    %     quantity pln.propOpt.quantityOpt and its dose parameters are a dose
+    %     prescription in Gy. They are divided by the number of fractions and
+    %     then converted to the default quantity with the alphaX / betaX of
+    %     the structure (e.g. to the effect alphaX * d + betaX * d^2).
+    %   - explicit quantity (e.g. 'effect', 'LETxDose'): the dose parameters
+    %     are values of that quantity. They are not converted and scaled to a
+    %     fraction with the rule of the quantity (its fractionExponent p):
+    %     value / numOfFractions^p.
+    %
+    % This is resolved once when the optimization is set up
+    % (matRad_BackProjection.prepareCst), on an internal copy of the cst.
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -21,6 +37,14 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
 
     properties
         robustness = 'none'     % Robustness setting -> may be removed from the DoseObjective class in a future release
+        quantity = ''           % Optimization quantity name. Empty: dose prescription for pln.propOpt.quantityOpt, else literal value of the quantity
+    end
+
+    properties (Hidden)
+        % true once the dose parameters are final values of the quantity for
+        % a single fraction. Set by matRad_BackProjection.prepareCst on the
+        % internal copy of the cst so that prescriptions are resolved once.
+        isPrescriptionResolved = false
     end
 
     methods
@@ -34,11 +58,23 @@ classdef (Abstract) matRad_DoseOptimizationFunction < matRad_OptimizationFunctio
         function s = struct(obj)
             s = struct@matRad_OptimizationFunction(obj);
             s.robustness = obj.robustness;
+            s.quantity = obj.quantity;
         end
 
         function obj = set.robustness(obj, robustness)
+            % accepts the robustness settings in availableRobustness and the
+            % aliases of their robustness operators (e.g. the pyRadPlan name
+            % 'expected_value' for 'STOCH', see matRad_RobustnessOperator),
+            % which are stored as the setting they refer to
             matRad_cfg = MatRad_Config.instance();
-            if ischar(robustness) && any(strcmp(robustness, obj.availableRobustness()))
+            available = obj.availableRobustness();
+            if ischar(robustness) && ~any(strcmp(robustness, available))
+                [shortName, isKnown] = matRad_RobustnessOperator.resolveName(robustness);
+                if isKnown
+                    robustness = shortName;
+                end
+            end
+            if ischar(robustness) && any(strcmp(robustness, available))
                 obj.robustness = robustness;
             else
                 matRad_cfg.dispError('Invalid robustness setting!');

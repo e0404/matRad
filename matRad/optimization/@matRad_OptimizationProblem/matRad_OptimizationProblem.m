@@ -38,6 +38,12 @@ classdef matRad_OptimizationProblem < handle
         fluenceObjectives = {}
     end
 
+    properties (SetAccess = protected)
+        % robustness operator instances by shortName, created on first use
+        % (see getRobustnessOperator)
+        robustnessOperators = struct()
+    end
+
     methods
 
         function obj = matRad_OptimizationProblem(backProjection)
@@ -89,42 +95,135 @@ classdef matRad_OptimizationProblem < handle
             end
         end
 
+        function operator = getRobustnessOperator(optiProb, robustness)
+            % instance of the robustness operator (matRad_RobustnessOperator)
+            % for a robustness setting (shortName or alias). The instance is
+            % created once per problem, its useMaxApprox and p are set from
+            % the properties of the problem on every call.
+            % call: operator = optiProb.getRobustnessOperator(robustness)
+            if ischar(robustness) && isfield(optiProb.robustnessOperators, robustness)
+                operator = optiProb.robustnessOperators.(robustness);
+            else
+                shortName = matRad_RobustnessOperator.resolveName(robustness);
+                if ~isfield(optiProb.robustnessOperators, shortName)
+                    optiProb.robustnessOperators.(shortName) = matRad_RobustnessOperator.create(shortName);
+                end
+                operator = optiProb.robustnessOperators.(shortName);
+            end
+            operator.useMaxApprox = optiProb.useMaxApprox;
+            operator.p = optiProb.p;
+        end
+
+        function terms = getRobustTerms(optiProb, dij, cst, functionType)
+            % robust terms of the dose objectives or of the dose constraints
+            % in the cst: one term per function, or one term for all
+            % objectives of a composite robustness operator (e.g. 'COWC'),
+            % placed at the first of them. Only structures of type 'OAR',
+            % 'TARGET' or 'EXTERNAL' with a contour are considered.
+            %
+            % call: terms = optiProb.getRobustTerms(dij, cst, functionType)
+            %
+            % input:
+            %   dij:            dose influence struct
+            %   cst:            matRad cst struct
+            %   functionType:   'objective' or 'constraint'
+            %
+            % output:
+            %   terms:  struct array with the fields operator (the
+            %           matRad_RobustnessOperator) and entries (struct array
+            %           with the fields optiFunc, voiType, cstIndex,
+            %           isFirstOfStructure and inputs, see
+            %           matRad_RobustnessOperator)
+            matRad_cfg = MatRad_Config.instance();
+            switch functionType
+                case 'objective'
+                    functionClass = 'DoseObjectives.matRad_DoseObjective';
+                case 'constraint'
+                    functionClass = 'DoseConstraints.matRad_DoseConstraint';
+                otherwise
+                    matRad_cfg.dispError('Unknown function type ''%s'', use ''objective'' or ''constraint''!', functionType);
+            end
+
+            terms = struct('operator', {}, 'entries', {});
+            compositeTerms = struct(); % shortName -> index of the term
+            for i = 1:size(cst, 1)
+                if isempty(cst{i, 4}{1}) || ~any(strcmp(cst{i, 3}, {'OAR', 'TARGET', 'EXTERNAL'}))
+                    continue
+                end
+                usedOperators = {};
+                for j = 1:numel(cst{i, 6})
+                    optiFunc = cst{i, 6}{j};
+                    if ~isa(optiFunc, functionClass)
+                        continue
+                    end
+                    operator = optiProb.getRobustnessOperator(optiFunc.robustness);
+                    if strcmp(functionType, 'constraint') && ~operator.supportsConstraints()
+                        matRad_cfg.dispError('Robustness setting ''%s'' is not supported for constraints!', operator.shortName);
+                    end
+                    entry = struct('optiFunc', {optiFunc}, 'voiType', cst{i, 3}, 'cstIndex', i, ...
+                                   'isFirstOfStructure', ~any(strcmp(operator.shortName, usedOperators)), ...
+                                   'inputs', {operator.getInputs(optiProb.BP, dij, cst, i, optiFunc)});
+                    usedOperators{end + 1} = operator.shortName; %#ok<AGROW>
+
+                    if strcmp(operator.scope, 'composite') && isfield(compositeTerms, operator.shortName)
+                        ix = compositeTerms.(operator.shortName);
+                        terms(ix).entries(end + 1) = entry;
+                    else
+                        terms(end + 1) = struct('operator', operator, 'entries', entry); %#ok<AGROW>
+                        if strcmp(operator.scope, 'composite')
+                            compositeTerms.(operator.shortName) = numel(terms);
+                        end
+                    end
+                end
+            end
+        end
+
     end
 
     methods (Access = protected)
 
-        function [val, grad] = logSumExp(optiProb, fVals)
-            % [1] stable log sum exp trick
-            [fMax, ixMax] = max(fVals(:));
-
-            ix = true(numel(fVals), 1);
-            ix(ixMax) = 0;
-
-            tmp = exp(fVals - fMax);
-
-            expSum = sum(tmp(ix));
-            val = fMax + log1p(expSum); % log1p(x) = Matlab's numerically accurate log(1+x)
-
-            grad = tmp ./ (1 + expSum);
+        function values = getRobustTermValues(~, d, term)
+            % values{e}{k}: quantity values of input k of entry e of the
+            % term, from the result d.(quantityName){scen} of the back
+            % projection
+            values = cell(1, numel(term.entries));
+            for e = 1:numel(term.entries)
+                inputs = term.entries(e).inputs;
+                values{e} = cell(1, numel(inputs));
+                for k = 1:numel(inputs)
+                    values{e}{k} = d.(inputs(k).quantityName){inputs(k).scenario}(inputs(k).voxels);
+                end
+            end
         end
 
-        function [val, grad] = pNorm(optiProb, fVals, n)
-            % Implemented as proposed in [2] including a normalization for stability of the exponent.
-            if nargout < 3
-                n = numel(fVals);
+        function fGrad = addRobustTermGradient(optiProb, fGrad, dij, term, grads)
+            % adds the derivatives grads{e}{k} of the term w.r.t. its
+            % inputs to the gradient fGrad.(quantityName){scen}
+            for e = 1:numel(term.entries)
+                inputs = term.entries(e).inputs;
+                for k = 1:numel(inputs)
+                    name = inputs(k).quantityName;
+                    if ~isfield(fGrad, name)
+                        fGrad.(name) = optiProb.BP.getEmptyGradient(dij, name);
+                    end
+                    scen = inputs(k).scenario;
+                    voxels = inputs(k).voxels;
+                    fGrad.(name){scen}(voxels) = fGrad.(name){scen}(voxels) + grads{e}{k};
+                end
             end
+        end
 
-            p = optiProb.p;
+        function [val, grad] = logSumExp(optiProb, fVals)
+            % stable log-sum-exp approximation of the maximum, see
+            % matRad_RobustnessOperator.smoothMax
+            [val, grad] = matRad_RobustnessOperator.smoothMax(fVals, 'logsumexp', optiProb.p);
+        end
 
-            valMax = max(fVals(:));
-            tmp = fVals ./ valMax;
-
-            pNormVal = sum(tmp(:).^p)^(1 / p);
-
-            fac = (1 / n)^(1 / p);
-            val = valMax * fac * pNormVal;
-
-            grad = fac * (tmp ./ pNormVal).^(p - 1);
+        function [val, grad] = pNorm(optiProb, fVals, ~)
+            % normalized p-norm approximation of the maximum with the
+            % exponent p, see matRad_RobustnessOperator.smoothMax. The third
+            % argument (number of values) is ignored, numel(fVals) is used.
+            [val, grad] = matRad_RobustnessOperator.smoothMax(fVals, 'pnorm', optiProb.p);
         end
 
     end

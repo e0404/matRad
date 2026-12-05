@@ -14,6 +14,14 @@ function resultGUI = matRad_calcCubes(w, dij, scenNum)
 % output:
 %   resultGUI: matRad result struct
 %
+% The cubes that correspond to an optimization quantity (physicalDose, LET x
+% dose, alphaDose, sqrtBetaDose, effect, RBExDose and BED) are computed by the
+% quantity classes in matRad/optimization/quantities, so that resultGUI and the
+% optimization share one implementation. The masks of resultGUI (voxels
+% without dose or below dij.doseWeightingThreshold, voxels without tissue
+% parameters) are applied on top. The weight scaling dij.scaleFactor of the
+% direct aperture optimization is not applied: w are the final weights.
+%
 % References
 %   -
 %
@@ -29,8 +37,6 @@ function resultGUI = matRad_calcCubes(w, dij, scenNum)
 % LICENSE file.
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-%| pragma Justify(metric, "cyc", "Pre-existing complexity; refactoring is out of scope for this bugfix.");
 
 matRad_cfg = MatRad_Config.instance();
 
@@ -52,169 +58,33 @@ end
 beamInfo(dij.numOfBeams + 1).suffix = '';
 beamInfo(dij.numOfBeams + 1).logIx  = true(size(resultGUI.w, 1), 1);
 
-[ctScen, ~] = ind2sub(size(dij.physicalDose), scenNum);
-
-%% Physical Dose
-doseFields = {'physicalDose', 'doseToWater'};
-doseQuantities = {'', '_std', '_batchStd', '_MCvar'};
-% compute physical dose for all beams individually and together
-for j = 1:length(doseFields)
-    for k = 1:length(doseQuantities)
-        % Check if combination is a field in dij, otherwise skip
-        if isfield(dij, [doseFields{j} doseQuantities{k}])
-            fieldName = [doseFields{j} doseQuantities{k}];
-            if ~isempty(strfind(lower(doseQuantities{k}), 'std'))
-                % Standard deviation fields are added quadratically with squared weights
-                for i = 1:length(beamInfo)
-                    wBeam = resultGUI.w .* beamInfo(i).logIx;
-                    cube = full(dij.(fieldName){scenNum}.^2 * (wBeam.^2));
-                    cube = sqrt(reshape(cube, dij.doseGrid.dimensions));
-                    cube(isnan(cube)) = 0;
-                    resultGUI.([fieldName, beamInfo(i).suffix]) = cube;
-                end
-            elseif ~isempty(strfind(lower(doseQuantities{k}), 'var'))
-                % Variance fields scale with the squared weights
-                for i = 1:length(beamInfo)
-                    wBeam = resultGUI.w .* beamInfo(i).logIx;
-                    cube = full(dij.(fieldName){scenNum} * (wBeam.^2));
-                    cube = reshape(cube, dij.doseGrid.dimensions);
-                    cube(isnan(cube)) = 0;
-                    resultGUI.([fieldName, beamInfo(i).suffix]) = cube;
-                end
-            else
-                % Handle normal fields as usual
-                for i = 1:length(beamInfo)
-                    wBeam = resultGUI.w .* beamInfo(i).logIx;
-                    cube = full(dij.(fieldName){scenNum} * wBeam);
-                    resultGUI.([fieldName, beamInfo(i).suffix]) = reshape(cube, dij.doseGrid.dimensions);
-                end
-            end
-        end
-    end
-end
-
 if ~isfield(dij, 'doseWeightingThreshold')
     dij.doseWeightingThreshold = 0.01;
 end
-absoluteDoseWeightingThreshold = dij.doseWeightingThreshold * max(resultGUI.physicalDose(:));
 
-%% LET
-% consider LET
-if isfield(dij, 'mLETDose')
-    for i = 1:length(beamInfo)
-        LETDoseCube                                 = ...
-            reshape(full(dij.mLETDose{scenNum} * (resultGUI.w .* beamInfo(i).logIx)), dij.doseGrid.dimensions);
-        resultGUI.(['LET', beamInfo(i).suffix])     = zeros(dij.doseGrid.dimensions);
-        ix                                          = resultGUI.(['physicalDose', beamInfo(i).suffix]) > absoluteDoseWeightingThreshold;
-        resultGUI.(['LET', beamInfo(i).suffix])(ix) = LETDoseCube(ix) ./ resultGUI.(['physicalDose', beamInfo(i).suffix])(ix);
+calc = helper_initQuantityCalculation(dij, scenNum);
+rbe = helper_initRBECalculation(dij, calc);
+
+% compute the cubes for all beams together and individually. The total dose
+% comes first, it defines the dose weighting threshold
+isPhotonEquivalentBED = false;
+for i = [numel(beamInfo) 1:dij.numOfBeams]
+    wBeam = resultGUI.w .* beamInfo(i).logIx;
+    suffix = beamInfo(i).suffix;
+
+    resultGUI = helper_calcDoseCubes(resultGUI, dij, calc, wBeam, suffix);
+    if isempty(suffix)
+        calc.totalDose = resultGUI.physicalDose;
+        calc.absoluteDoseWeightingThreshold = dij.doseWeightingThreshold * max(resultGUI.physicalDose(:));
     end
+
+    resultGUI = helper_calcLETCubes(resultGUI, dij, calc, wBeam, suffix);
+    resultGUI = helper_calcRBECubes(resultGUI, dij, calc, rbe, wBeam, suffix);
+    [resultGUI, isPhotonEquivalentBED] = helper_calcBEDCubes(resultGUI, dij, calc, wBeam, suffix);
 end
 
-%% RBE weighted dose
-% consider RBE for protons and skip varRBE calculation
-if isfield(dij, 'RBE') && isscalar(dij.RBE)
-    for i = 1:length(beamInfo)
-        resultGUI.(['RBExDose', beamInfo(i).suffix]) = resultGUI.(['physicalDose', beamInfo(i).suffix]) * dij.RBE;
-    end
-elseif any(cellfun(@(teststr) ~isempty(strfind(lower(teststr), 'alpha')), fieldnames(dij)))
-    % Load RBE models if MonteCarlo was calculated for multiple models
-    if isfield(dij, 'RBE_models')
-        RBE_model = cell(1, length(dij.RBE_models));
-        for i = 1:length(dij.RBE_models)
-            RBE_model{i} = ['_' dij.RBE_models{i}];
-        end
-    else
-        RBE_model = {''};
-    end
-
-    % Loop through RBE models
-    for j = 1:length(RBE_model)
-        % Check if combination is a field in dij, otherwise skip
-        if isfield(dij, ['mAlphaDose' RBE_model{j}])
-            for i = 1:length(beamInfo)
-                % Get weights of current beam
-                wBeam = (resultGUI.w .* beamInfo(i).logIx);
-
-                % consider biological optimization
-                ix = dij.bx{ctScen} ~= 0 & resultGUI.(['physicalDose', beamInfo(i).suffix])(:) > 0;
-                ixWeighted = dij.bx{ctScen} ~= 0 & resultGUI.(['physicalDose', beamInfo(i).suffix])(:) > absoluteDoseWeightingThreshold;
-
-                % Calculate effect from alpha- and sqrtBetaDose
-                resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix])                = ...
-                    full(dij.(['mAlphaDose' RBE_model{j}]){scenNum} * wBeam + (dij.(['mSqrtBetaDose' RBE_model{j}]){scenNum} * wBeam).^2);
-                resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix])                = ...
-                    reshape(resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix]), dij.doseGrid.dimensions);
-
-                % Calculate RBExDose from the effect
-                resultGUI.(['RBExDose', RBE_model{j}, beamInfo(i).suffix])                 = ...
-                    zeros(size(resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix])));
-                resultGUI.(['RBExDose', RBE_model{j}, beamInfo(i).suffix])(ix)             = ...
-                    (sqrt(dij.ax{ctScen}(ix).^2 + 4 .* dij.bx{ctScen}(ix) .* ...
-                          resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix])(ix)) - dij.ax{ctScen}(ix)) ./ ...
-                    (2 .* dij.bx{ctScen}(ix));
-
-                % Divide RBExDose with the physicalDose to get the plain RBE cube
-                resultGUI.(['RBE', RBE_model{j}, beamInfo(i).suffix])                   = ...
-                    zeros(size(resultGUI.(['effect', RBE_model{j}, beamInfo(i).suffix])));
-                resultGUI.(['RBE', RBE_model{j}, beamInfo(i).suffix])(ixWeighted)               = ...
-                    resultGUI.(['RBExDose', RBE_model{j}, beamInfo(i).suffix])(ixWeighted) ./ ...
-                    resultGUI.(['physicalDose', beamInfo(i).suffix])(ixWeighted);
-
-                % Initialize alpha/beta cubes
-                resultGUI.(['alpha', RBE_model{j}, beamInfo(i).suffix])                 = zeros(dij.doseGrid.dimensions);
-                resultGUI.(['beta',  RBE_model{j}, beamInfo(i).suffix])                 = zeros(dij.doseGrid.dimensions);
-                resultGUI.(['alphaDoseCube', RBE_model{j}, beamInfo(i).suffix])         = zeros(dij.doseGrid.dimensions);
-                resultGUI.(['SqrtBetaDoseCube',  RBE_model{j}, beamInfo(i).suffix])     = zeros(dij.doseGrid.dimensions);
-
-                % Calculate alpha and weighted alphaDose
-                AlphaDoseCube                                                           = full(dij.(['mAlphaDose' RBE_model{j}]){scenNum} * wBeam);
-                resultGUI.(['alpha', RBE_model{j}, beamInfo(i).suffix])(ix)             = AlphaDoseCube(ix) ./ ...
-                    resultGUI.(['physicalDose', beamInfo(i).suffix])(ix);
-                resultGUI.(['alphaDoseCube', RBE_model{j}, beamInfo(i).suffix])(ix)     = AlphaDoseCube(ix);
-
-                % Calculate beta and weighted sqrtBetaDose
-                SqrtBetaDoseCube                                                        = full(dij.(['mSqrtBetaDose' RBE_model{j}]){scenNum} * wBeam);
-                resultGUI.(['beta', RBE_model{j}, beamInfo(i).suffix])(ix)              = ...
-                    (SqrtBetaDoseCube(ix) ./ resultGUI.(['physicalDose', beamInfo(i).suffix])(ix)).^2;
-                resultGUI.(['SqrtBetaDoseCube', RBE_model{j}, beamInfo(i).suffix])(ix)  = SqrtBetaDoseCube(ix);
-            end
-        end
-    end
-end
-
-%% Calculate Biological Effective Dose (BED)
-
-% When depth Dependent alpha beta values are calculated in dij calculation
-if isfield(dij, 'ax') && isfield(dij, 'bx')
-    ixWeighted = dij.ax{ctScen} > 0 & dij.bx{ctScen} > 0 & resultGUI.(['physicalDose', beamInfo(i).suffix])(:) > absoluteDoseWeightingThreshold;
-
-    if isfield(dij, 'mAlphaDose') && isfield(dij, 'mSqrtBetaDose')
-        for i = 1:length(beamInfo)
-            % photon equivaluent BED = n * effect / alphax
-            resultGUI.(['BED', beamInfo(i).suffix]) = zeros(dij.doseGrid.dimensions);
-            resultGUI.(['BED', beamInfo(i).suffix])(ixWeighted) = ...
-                full(resultGUI.(['effect', beamInfo(i).suffix])(ixWeighted) ./ dij.ax{ctScen}(ixWeighted));
-            resultGUI.(['BED', beamInfo(i).suffix]) = reshape(resultGUI.(['BED', beamInfo(i).suffix]), dij.doseGrid.dimensions);
-        end
-        matRad_cfg.dispWarning('Photon Equiavlent BED calculated');
-    else
-        % Get Alpha and Beta Values form dij.ax and dij.bx
-        for i = 1:length(beamInfo)
-            %         ix = ~isnan(dij.ax{1}./dij.bx{1});
-            if isfield(resultGUI, 'RBExDose')
-                dose = resultGUI.(['RBExDose', beamInfo(i).suffix]);
-            else
-                dose = resultGUI.(['physicalDose', beamInfo(i).suffix]);
-            end
-            effect = dij.ax{ctScen} .* dose(:) + dij.bx{ctScen} .* dose(:).^2;
-            resultGUI.(['BED', beamInfo(i).suffix]) = zeros(dij.doseGrid.dimensions);
-            resultGUI.(['BED', beamInfo(i).suffix])(ixWeighted) = effect(ixWeighted) ./ dij.ax{ctScen}(ixWeighted);
-            resultGUI.(['BED', beamInfo(i).suffix]) = reshape(resultGUI.(['BED', beamInfo(i).suffix]), dij.doseGrid.dimensions);
-        end
-        if isfield(resultGUI, 'RBExDose')
-            matRad_cfg.dispWarning('Photon Equiavlent BED calculated');
-        end
-    end
+if isPhotonEquivalentBED
+    matRad_cfg.dispWarning('Photon Equiavlent BED calculated');
 end
 
 % add some dij meta
@@ -272,5 +142,203 @@ if isfield(dij, 'ctGrid') && ~matRad_isSameGrid(dij.ctGrid, dij.doseGrid)
         end
     end
 end
+
+end
+
+function calc = helper_initQuantityCalculation(dij, scenNum)
+% everything needed to evaluate optimization quantities on the dij: the dij as
+% the quantities see it, the scenario and a back projection managing the
+% (shared, cached) quantity instances
+if isfield(dij, 'scaleFactor')
+    % weight scaling of the direct aperture optimization, not part of resultGUI
+    dij = rmfield(dij, 'scaleFactor');
+end
+if ~isfield(dij.doseGrid, 'numOfVoxels')
+    dij.doseGrid.numOfVoxels = prod(dij.doseGrid.dimensions);
+end
+
+calc.dij = dij;
+calc.scenNum = scenNum;
+[calc.ctScen, ~] = ind2sub(size(dij.physicalDose), scenNum);
+calc.backProjection = matRad_BackProjection();
+
+end
+
+function rbe = helper_initRBECalculation(dij, calc)
+% decides how the RBE weighted dose is computed: with a constant scalar RBE,
+% with the LQ model (rbe.models, one entry per RBE model with dose influence
+% in the dij) or not at all
+rbe.mode = 'none';
+rbe.models = struct('suffix', {}, 'calc', {});
+
+if isfield(dij, 'RBE') && isscalar(dij.RBE)
+    % consider RBE for protons and skip varRBE calculation
+    rbe.mode = 'constantRBE';
+    calc.backProjection.setQuantityProperties('RBExDose', struct('calculationPath', 'constantRBE'));
+elseif any(cellfun(@(teststr) ~isempty(strfind(lower(teststr), 'alpha')), fieldnames(dij)))
+    rbe.mode = 'LQ';
+
+    % Load RBE models if MonteCarlo was calculated for multiple models
+    if isfield(dij, 'RBE_models')
+        suffixes = cellfun(@(model) ['_' model], reshape(dij.RBE_models, 1, []), 'UniformOutput', false);
+    else
+        suffixes = {''};
+    end
+
+    for j = 1:numel(suffixes)
+        % Check if combination is a field in dij, otherwise skip
+        if isfield(dij, ['mAlphaDose' suffixes{j}])
+            modelCalc = calc;
+            if ~isempty(suffixes{j})
+                % the quantities read the dose influence of this RBE model
+                modelCalc.dij.mAlphaDose = dij.(['mAlphaDose' suffixes{j}]);
+                modelCalc.dij.mSqrtBetaDose = dij.(['mSqrtBetaDose' suffixes{j}]);
+                modelCalc.backProjection = matRad_BackProjection();
+            end
+            modelCalc.backProjection.setQuantityProperties('RBExDose', struct('calculationPath', 'LQ'));
+            rbe.models(end + 1) = struct('suffix', suffixes{j}, 'calc', modelCalc);
+        end
+    end
+end
+
+end
+
+function cube = helper_computeQuantityCube(quantityName, calc, w)
+% value of an optimization quantity for the weights w as cube on the dose grid
+quantity = calc.backProjection.addQuantity(quantityName, calc.dij);
+cube = reshape(full(quantity.getResult(calc.dij, w, calc.scenNum)), calc.dij.doseGrid.dimensions);
+
+end
+
+function resultGUI = helper_calcDoseCubes(resultGUI, dij, calc, wBeam, suffix)
+% physical dose, dose to water and their uncertainties for the weights wBeam
+doseFields = {'physicalDose', 'doseToWater'};
+doseQuantities = {'', '_std', '_batchStd', '_MCvar'};
+for j = 1:length(doseFields)
+    for k = 1:length(doseQuantities)
+        fieldName = [doseFields{j} doseQuantities{k}];
+        % Check if combination is a field in dij, otherwise skip
+        if ~isfield(dij, fieldName)
+            continue
+        end
+        if ~isempty(strfind(lower(doseQuantities{k}), 'std'))
+            % Standard deviation fields are added quadratically with squared weights
+            cube = full(dij.(fieldName){calc.scenNum}.^2 * (wBeam.^2));
+            cube = sqrt(reshape(cube, dij.doseGrid.dimensions));
+            cube(isnan(cube)) = 0;
+        elseif ~isempty(strfind(lower(doseQuantities{k}), 'var'))
+            % Variance fields scale with the squared weights
+            cube = full(dij.(fieldName){calc.scenNum} * (wBeam.^2));
+            cube = reshape(cube, dij.doseGrid.dimensions);
+            cube(isnan(cube)) = 0;
+        elseif strcmp(fieldName, 'physicalDose')
+            cube = helper_computeQuantityCube('physicalDose', calc, wBeam);
+        else
+            % Handle normal fields as usual
+            cube = reshape(full(dij.(fieldName){calc.scenNum} * wBeam), dij.doseGrid.dimensions);
+        end
+        resultGUI.([fieldName, suffix]) = cube;
+    end
+end
+
+end
+
+function resultGUI = helper_calcLETCubes(resultGUI, dij, calc, wBeam, suffix)
+% dose-averaged LET in the voxels above the dose weighting threshold
+if isfield(dij, 'mLETDose')
+    LETDoseCube = helper_computeQuantityCube('LETxDose', calc, wBeam);
+    physicalDose = resultGUI.(['physicalDose', suffix]);
+    ix = physicalDose > calc.absoluteDoseWeightingThreshold;
+    resultGUI.(['LET', suffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['LET', suffix])(ix) = LETDoseCube(ix) ./ physicalDose(ix);
+end
+
+end
+
+function resultGUI = helper_calcRBECubes(resultGUI, dij, calc, rbe, wBeam, suffix)
+% RBE weighted dose and, for the LQ model, effect, RBE and the alpha / beta
+% cubes of every RBE model
+physicalDose = resultGUI.(['physicalDose', suffix]);
+
+if strcmp(rbe.mode, 'constantRBE')
+    if isfinite(dij.RBE)
+        resultGUI.(['RBExDose', suffix]) = helper_computeQuantityCube('RBExDose', calc, wBeam);
+    else
+        % no value of the quantity RBExDose for a NaN / Inf RBE
+        resultGUI.(['RBExDose', suffix]) = physicalDose * dij.RBE;
+    end
+    return
+end
+
+for j = 1:numel(rbe.models)
+    modelCalc = rbe.models(j).calc;
+    modelSuffix = [rbe.models(j).suffix, suffix];
+
+    % consider biological optimization
+    ix = dij.bx{calc.ctScen} ~= 0 & physicalDose(:) > 0;
+    ixWeighted = dij.bx{calc.ctScen} ~= 0 & physicalDose(:) > calc.absoluteDoseWeightingThreshold;
+
+    % effect from alpha- and sqrtBetaDose
+    resultGUI.(['effect', modelSuffix]) = helper_computeQuantityCube('effect', modelCalc, wBeam);
+
+    % RBExDose from the effect. The quantity also has values in voxels with
+    % bx = 0 and ax > 0 (effect / ax) and in voxels without dose, which are
+    % zero in resultGUI
+    RBExDose = helper_computeQuantityCube('RBExDose', modelCalc, wBeam);
+    resultGUI.(['RBExDose', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['RBExDose', modelSuffix])(ix) = RBExDose(ix);
+
+    % Divide RBExDose with the physicalDose to get the plain RBE cube
+    resultGUI.(['RBE', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['RBE', modelSuffix])(ixWeighted) = resultGUI.(['RBExDose', modelSuffix])(ixWeighted) ./ physicalDose(ixWeighted);
+
+    % alpha and weighted alphaDose
+    alphaDoseCube = helper_computeQuantityCube('alphaDose', modelCalc, wBeam);
+    resultGUI.(['alpha', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['alpha', modelSuffix])(ix) = alphaDoseCube(ix) ./ physicalDose(ix);
+    resultGUI.(['alphaDoseCube', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['alphaDoseCube', modelSuffix])(ix) = alphaDoseCube(ix);
+
+    % beta and weighted sqrtBetaDose
+    sqrtBetaDoseCube = helper_computeQuantityCube('sqrtBetaDose', modelCalc, wBeam);
+    resultGUI.(['beta', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['beta', modelSuffix])(ix) = (sqrtBetaDoseCube(ix) ./ physicalDose(ix)).^2;
+    resultGUI.(['SqrtBetaDoseCube', modelSuffix]) = zeros(dij.doseGrid.dimensions);
+    resultGUI.(['SqrtBetaDoseCube', modelSuffix])(ix) = sqrtBetaDoseCube(ix);
+end
+
+end
+
+function [resultGUI, isPhotonEquivalent] = helper_calcBEDCubes(resultGUI, dij, calc, wBeam, suffix)
+% Biological Effective Dose (BED) if the dij holds the tissue parameters, in
+% the voxels with ax > 0 and bx > 0 above the dose weighting threshold of the
+% total dose
+isPhotonEquivalent = false;
+if ~isfield(dij, 'ax') || ~isfield(dij, 'bx')
+    return
+end
+
+ax = dij.ax{calc.ctScen};
+bx = dij.bx{calc.ctScen};
+ixWeighted = ax > 0 & bx > 0 & calc.totalDose(:) > calc.absoluteDoseWeightingThreshold;
+
+if isfield(dij, 'mAlphaDose') && isfield(dij, 'mSqrtBetaDose')
+    % photon equivalent BED = effect / alphax
+    BED = helper_computeQuantityCube('BED', calc, wBeam);
+    isPhotonEquivalent = true;
+else
+    % effect of the RBE weighted (or physical) dose with the tissue
+    % parameters. The quantity BED does not apply a constant RBE
+    if isfield(resultGUI, 'RBExDose')
+        dose = resultGUI.(['RBExDose', suffix]);
+        isPhotonEquivalent = true;
+    else
+        dose = resultGUI.(['physicalDose', suffix]);
+    end
+    BED = (ax .* dose(:) + bx .* dose(:).^2) ./ ax;
+end
+
+resultGUI.(['BED', suffix]) = zeros(dij.doseGrid.dimensions);
+resultGUI.(['BED', suffix])(ixWeighted) = BED(ixWeighted);
 
 end
