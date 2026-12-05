@@ -48,7 +48,7 @@ classdef (Abstract) matRad_DoseConstraint < matRad_DoseOptimizationFunction
 
     methods (Static)
         function rob = availableRobustness()
-            rob = {'none','PROB','VWWC','VWWC_INV',}; %By default, no robustness is available
+            rob = {'none','PROB','EXPQ','VWWC','VWWC_INV'}; %By default, no robustness is available
         end 
     end
     

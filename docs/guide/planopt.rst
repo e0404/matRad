@@ -206,6 +206,11 @@ The ``robustness`` property of a dose objective or constraint decides how the va
      - no counterpart
      - :math:`p\, f(E[d])` on the expected dose plus the integral variance of the structure divided by its number of voxels (see :ref:`above <optimization_quantities>`); constraints on the expected dose without variance
      - yes
+   * - ``'EXPQ'`` (``'expected_quantity'``)
+     - :class:`matRad_ExpectedQuantityRobustness`
+     - ``ExpectedQuantity``
+     - :math:`p\, f(\bar d)` on the scenario mean :math:`\bar d = \sum_s \pi_s d_s / \sum_s \pi_s` of the quantity, for any quantity and without a variance term
+     - yes
    * - ``'VWWC'`` (``'voxel_worst_case'``)
      - :class:`matRad_VoxelWorstCaseRobustness`
      - ``VoxelWorstCase``
@@ -243,10 +248,9 @@ A new operator is a subclass of :class:`matRad_RobustnessOperator` that defines 
 Correspondence with pyRadPlan
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The operators follow the ``RobustnessOperator`` classes of `pyRadPlan <https://github.com/e0404/pyRadPlan>`_, as listed in the table above, with two differences that are not just naming:
+The operators follow the ``RobustnessOperator`` classes of `pyRadPlan <https://github.com/e0404/pyRadPlan>`_, as listed in the table above, with one difference that is not just naming:
 
-- pyRadPlan's ``ExpectedQuantity`` evaluates the objective on the scenario mean of the quantity and has no variance term. matRad has no counterpart; it is not an alias of ``'PROB'``.
-- matRad's ``'PROB'`` evaluates the objective on the expected dose and adds the integral variance computed from the covariance (Omega) matrices. pyRadPlan has no single operator for it; its closest counterpart is ``ExpectedQuantity`` together with a ``Variance`` objective, see the table in :ref:`optimization_quantities`.
+matRad's ``'PROB'`` evaluates the objective on the expected dose and adds the integral variance computed from the covariance (Omega) matrices. pyRadPlan has no single operator for it; its closest counterpart is ``ExpectedQuantity`` (matRad's ``'EXPQ'``, which is not an alias of ``'PROB'``) together with a ``Variance`` objective, see the table in :ref:`optimization_quantities`.
 
 DVH constraints and the adaptive logistic approximation
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

@@ -26,7 +26,7 @@ function test_registryListsAllOperators
 classList = matRad_RobustnessOperator.getAvailableOperators();
 names = {classList.shortName};
 assertEqual(names{1}, 'none');
-expected = {'none', 'STOCH', 'PROB', 'VWWC', 'VWWC_INV', 'COWC', 'OWC'};
+expected = {'none', 'STOCH', 'PROB', 'EXPQ', 'VWWC', 'VWWC_INV', 'COWC', 'OWC'};
 assertEqual(sort(names), sort(expected));
 assertEqual(classList(strcmp(names, 'COWC')).scope, 'composite');
 for name = setdiff(expected, {'COWC'})
@@ -38,12 +38,12 @@ assertTrue(all(ismember(DoseConstraints.matRad_DoseConstraint.availableRobustnes
 
 function test_resolveNameAndAliases
 pairs = {'expected_value', 'STOCH'; 'voxel_worst_case', 'VWWC'; 'voxel_worst_case_inverted', 'VWWC_INV'; ...
-         'objective_worst_case', 'OWC'; 'composite_worst_case', 'COWC'; 'stoch', 'STOCH'; 'PROB', 'PROB'; 'none', 'none'};
+         'objective_worst_case', 'OWC'; 'composite_worst_case', 'COWC'; 'stoch', 'STOCH'; 'PROB', 'PROB'; 'none', 'none'; ...
+         'expected_quantity', 'EXPQ'};
 for i = 1:size(pairs, 1)
     assertEqual(matRad_RobustnessOperator.resolveName(pairs{i, 1}), pairs{i, 2});
 end
-% pyRadPlan's expected_quantity has no variance term, it is not PROB
-[name, isKnown] = matRad_RobustnessOperator.resolveName('expected_quantity');
+[name, isKnown] = matRad_RobustnessOperator.resolveName('foo');
 assertFalse(isKnown);
 assertTrue(isempty(name));
 assertExceptionThrown(@() matRad_RobustnessOperator.resolveName('foo'), 'matRad:Error');
@@ -52,12 +52,12 @@ function test_createOperators
 classNames = struct('none', 'matRad_NoRobustness', 'STOCH', 'matRad_ExpectedValueRobustness', ...
                     'PROB', 'matRad_ProbabilisticRobustness', 'VWWC', 'matRad_VoxelWorstCaseRobustness', ...
                     'VWWC_INV', 'matRad_InvertedVoxelWorstCaseRobustness', 'COWC', 'matRad_CompositeWorstCaseRobustness', ...
-                    'OWC', 'matRad_ObjectiveWorstCaseRobustness');
+                    'OWC', 'matRad_ObjectiveWorstCaseRobustness', 'EXPQ', 'matRad_ExpectedQuantityRobustness');
 for name = fieldnames(classNames)'
     operator = matRad_RobustnessOperator.create(name{1});
     assertTrue(isa(operator, classNames.(name{1})));
     assertEqual(operator.shortName, name{1});
-    assertEqual(operator.supportsConstraints(), any(strcmp(name{1}, {'none', 'PROB', 'VWWC', 'VWWC_INV'})));
+    assertEqual(operator.supportsConstraints(), any(strcmp(name{1}, {'none', 'PROB', 'EXPQ', 'VWWC', 'VWWC_INV'})));
 end
 assertTrue(isa(matRad_RobustnessOperator.create('objective_worst_case'), 'matRad_ObjectiveWorstCaseRobustness'));
 
@@ -110,6 +110,48 @@ operator = matRad_ExpectedValueRobustness();
 fRef = 10 * (0.4 * mean(([1; 2] - 1).^2) + 0.6 * mean(([0.5; 1.5] - 1).^2));
 assertElementsAlmostEqual(operator.evaluate(entries, values), fRef);
 helper_checkGradient(operator, entries, values);
+
+function test_expectedQuantityValue
+% objective on the mean over the scenarios with normalized probabilities
+obj = DoseObjectives.matRad_SquaredDeviation(10, 1);
+values = {{[1; 2], [0.5; 1.5]}};
+entries = helper_entries({obj}, {'TARGET'}, [0.2 0.6]);
+operator = matRad_ExpectedQuantityRobustness();
+dMean = 0.25 * [1; 2] + 0.75 * [0.5; 1.5];
+assertElementsAlmostEqual(operator.evaluate(entries, values), 10 * mean((dMean - 1).^2));
+helper_checkGradient(operator, entries, values);
+[dReduced, selectors] = operator.reduce(entries(1), values{1});
+assertElementsAlmostEqual(dReduced, dMean);
+assertElementsAlmostEqual([selectors{:}], [0.25 0.75]);
+
+function test_expectedQuantityInProblem
+% objective and constraint on the scenario mean of the dose, gradient and
+% jacobian against finite differences
+[optiProb, dij, cst, w] = helper_problem();
+cst{1, 6} = {helper_function(DoseObjectives.matRad_SquaredDeviation(100, 1.5), 'expected_quantity')};
+cst{2, 6} = {helper_function(DoseConstraints.matRad_MinMaxMeanDose(0, 0.5), 'EXPQ')};
+assertEqual(cst{1, 6}{1}.robustness, 'EXPQ');
+optiProb.BP.instantiateQuantities(cst);
+
+prob = optiProb.BP.scenarioProb(:) / sum(optiProb.BP.scenarioProb);
+scen = optiProb.BP.scenarios;
+dMean = zeros(size(dij.physicalDose{scen(1)}, 1), 1);
+for s = 1:numel(scen)
+    dMean = dMean + prob(s) * (dij.physicalDose{scen(s)} * w);
+end
+f = optiProb.matRad_objectiveFunction(w, dij, cst);
+assertElementsAlmostEqual(f, 100 * mean((dMean(cst{1, 4}{1}) - 1.5).^2));
+c = optiProb.matRad_constraintFunctions(w, dij, cst);
+assertElementsAlmostEqual(c, mean(dMean(cst{2, 4}{1})));
+
+g = optiProb.matRad_objectiveGradient(w, dij, cst);
+gRef = helper_finiteDifferenceVector(@(x) optiProb.matRad_objectiveFunction(x, dij, cst), w);
+assertElementsAlmostEqual(g(:), gRef(:), 'absolute', 1e-5);
+J = full(optiProb.matRad_constraintJacobian(w, dij, cst));
+jRef = helper_finiteDifferenceVector(@(x) optiProb.matRad_constraintFunctions(x, dij, cst), w);
+assertElementsAlmostEqual(J(:), jRef(:), 'absolute', 1e-6);
+jStruct = optiProb.matRad_getJacobianStructure(w, dij, cst);
+assertTrue(all(jStruct(J ~= 0) ~= 0));
 
 function test_probabilisticValue
 % inputs: expected dose of two CT scenarios, then their variances
