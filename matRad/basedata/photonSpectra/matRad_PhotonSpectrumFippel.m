@@ -56,7 +56,7 @@ classdef matRad_PhotonSpectrumFippel < matRad_PhotonSpectrum
                 matRad_cfg.dispError('The Fippel spectrum needs a struct with the parameters l, b, minEnergy and maxEnergy.');
             end
             this.assignParameters(parameters);
-            this.validate();
+            validate(this);
         end
 
     end
@@ -78,6 +78,9 @@ classdef matRad_PhotonSpectrumFippel < matRad_PhotonSpectrum
 
     end
 
+    % private methods are called with function syntax: Octave denies
+    % this.method() for them once the class was loaded by meta.class.fromName
+    % (matRad_findSubclasses)
     methods (Access = private)
 
         function validate(this)

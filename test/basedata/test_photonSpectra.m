@@ -62,6 +62,20 @@ outside = spectrum.getBinnedSpectrum(20);
 assertElementsAlmostEqual(outside.fluence, edge.fluence, 'relative', 1e-14);
 assertTrue(spectrum.meanEnergy(10) < spectrum.meanEnergy(0));
 
+function test_histogramOffAxisCroppedBins
+% the angular interpolation must not depend on the requested energy range
+table = struct('energyEdges', [0 1 2 3], 'fluence', [8 1 1; 1 1 8], 'offAxisAngles', [0 10]);
+spectrum = matRad_PhotonSpectrumHistogram(table);
+full = spectrum.getBinnedSpectrum(5);
+cropped = spectrum.getBinnedSpectrum(5, [0 1 2]);
+assertElementsAlmostEqual(full.fluence, [0.45 0.1 0.45], 'relative', 1e-14);
+assertElementsAlmostEqual(cropped.fluence, full.fluence(1:2) / sum(full.fluence(1:2)), 'relative', 1e-14);
+% an entry without fluence in the requested bins only contributes zero
+table.fluence = [1 1 0; 0 0 1];
+spectrum = matRad_PhotonSpectrumHistogram(table);
+highBin = spectrum.getBinnedSpectrum(5, [2 3]);
+assertEqual(highBin.fluence, 1);
+
 function test_histogramInvalidInput
 assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 -1])));
 assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energyEdges', [0 1], 'fluence', [1 1])));
@@ -133,20 +147,30 @@ assertElementsAlmostEqual(binned.fluence, expected / sum(expected), 'relative', 
 assertEqual(binned.fluence(end), 0);
 
 function test_aliRogersAnnihilationLine
-base = struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2);
-edges = linspace(0, 6, 61);
-continuumSpectrum = matRad_PhotonSpectrumAliRogers(base);
-continuum = continuumSpectrum.getBinnedSpectrum(0, edges);
-withLine = base;
-withLine.c4 = 0.05;
-lineSpectrum = matRad_PhotonSpectrumAliRogers(withLine);
+% function 13 of Ali and Rogers (2012): the 511 keV line with the energy
+% fluence c4 is part of psi_thin and filtered like the continuum
+Ee = 6;
+c1 = 1.2;
+c2 = 5;
+c4 = 0.05;
+edges = [0 0.3 0.5 0.6 1 2 4 6];
+lineSpectrum = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', Ee, 'c1', c1, 'c2', c2, 'c3', -1.2, 'c4', c4));
 line = lineSpectrum.getBinnedSpectrum(0, edges);
-lineBin = find(edges(1:end - 1) <= 0.511 & edges(2:end) > 0.511);
-other = setdiff(1:numel(continuum.fluence), lineBin);
-% only the 511 keV bin gains fluence, the other bins keep their ratios
-assertTrue(line.fluence(lineBin) / sum(line.fluence(other)) > continuum.fluence(lineBin) / sum(continuum.fluence(other)));
-assertElementsAlmostEqual(line.fluence(other) / sum(line.fluence(other)), ...
-                          continuum.fluence(other) / sum(continuum.fluence(other)), 'relative', 1e-12);
+filtration = @(E) exp(-matRad_PhotonSpectrumAliRogers.muTungsten(E) * c1^2 - matRad_PhotonSpectrumAliRogers.muAluminium(E) * c2^2);
+psi = @(E) (1 - 1.2 * E / Ee + (E / Ee).^2) .* (log(Ee * (Ee - E) ./ E + 1.65) - 0.5) .* filtration(E);
+expected = zeros(1, numel(edges) - 1);
+for i = 1:numel(expected)
+    expected(i) = integral(@(E) psi(E) ./ E, max(edges(i), 0.01), edges(i + 1), 'AbsTol', 1e-14, 'RelTol', 1e-10);
+end
+expected(3) = expected(3) + c4 / 0.511 * filtration(0.511);
+assertElementsAlmostEqual(line.fluence, expected / sum(expected), 'relative', 1e-4);
+% with the filtration the line stays a small contribution even for the
+% large c4 of the Elekta 25 MV fit
+elekta25 = matRad_PhotonSpectrumAliRogers.fromPreset('elekta25');
+binned = elekta25.getBinnedSpectrum(0);
+lineBin = find(binned.energyEdges(1:end - 1) <= 0.511 & binned.energyEdges(2:end) > 0.511);
+assertTrue(binned.fluence(lineBin) < 0.05);
+assertTrue(elekta25.meanEnergy() > 4);
 
 function test_aliRogersEnergySpread
 base = struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2);

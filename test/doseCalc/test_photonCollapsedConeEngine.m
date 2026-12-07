@@ -281,7 +281,10 @@ helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergy
 helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(spectrumFile, machine), ...
                           matRad_PhotonSpectrumHistogram(spectrumFile));
 preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
-assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset, machine) == preset);
+returned = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset, machine);
+% the same handle is returned (eq of handles is not available in Octave)
+preset.c3 = -1;
+assertEqual(returned.c3, -1);
 
 % other energies need a spectrum
 machine = helper_removeSpectrum(machine);

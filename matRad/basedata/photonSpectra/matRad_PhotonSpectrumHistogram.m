@@ -62,7 +62,7 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
                 matRad_cfg.dispError('A histogram spectrum needs an EGSnrc spectrum file or a struct.');
             end
             this.assignParameters(parameters);
-            this.completeBins();
+            completeBins(this);
         end
 
     end
@@ -71,15 +71,19 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
 
         function fluence = centralAxisBinFluence(this, energyEdges)
             % Central axis fluence rebinned to energyEdges
-            fluence = this.rebin(this.fluenceAtAngle(0), energyEdges);
+            if numel(this.offAxisAngles) > 1
+                fluence = this.interpolateInAngle(this.offAxisAngles, 0, energyEdges, @(i, edges) rebin(this, this.fluence(i, :), edges));
+            else
+                fluence = rebin(this, this.fluence, energyEdges);
+            end
         end
 
         function fluence = binFluence(this, energyEdges, offAxisAngle)
             % Interpolates tabulated off-axis spectra, or softens the
             % central axis spectrum if only one row is given
             if numel(this.offAxisAngles) > 1
-                fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, ...
-                                                  @(i) this.rebin(this.fluence(i, :), energyEdges));
+                fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, energyEdges, ...
+                                                  @(i, edges) rebin(this, this.fluence(i, :), edges));
             else
                 fluence = binFluence@matRad_PhotonSpectrum(this, energyEdges, offAxisAngle);
             end
@@ -102,6 +106,9 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
 
     end
 
+    % private methods are called with function syntax: Octave denies
+    % this.method() for them once the class was loaded by meta.class.fromName
+    % (matRad_findSubclasses)
     methods (Access = private)
 
         function completeBins(this)
@@ -138,15 +145,6 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
             this.energy = double(this.energy(:)');
             if numel(this.energy) ~= numBins
                 matRad_cfg.dispError('The histogram spectrum needs one energy per bin.');
-            end
-        end
-
-        function fluence = fluenceAtAngle(this, offAxisAngle)
-            % Fluence row of the table at an off-axis angle (interpolated)
-            if numel(this.offAxisAngles) == 1
-                fluence = this.fluence;
-            else
-                fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, @(i) this.fluence(i, :));
             end
         end
 

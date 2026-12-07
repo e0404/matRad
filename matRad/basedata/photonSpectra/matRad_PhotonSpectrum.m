@@ -47,11 +47,20 @@ classdef (Abstract) matRad_PhotonSpectrum < handle
         offAxisSoftening = struct('type', 'none') % off-axis softening model, see softeningFactor
     end
 
-    methods (Abstract, Access = protected)
-        % Unnormalized photon fluence per bin on the central axis
-        fluence = centralAxisBinFluence(this, energyEdges)
-        % Energy bin edges [MeV] used if no edges are requested
-        energyEdges = defaultEnergyEdges(this)
+    % Octave cannot parse abstract method declarations outside of @-folders,
+    % so the abstract methods are implemented here and throw an error
+    methods (Access = protected) % (Abstract)
+
+        function fluence = centralAxisBinFluence(this, energyEdges) %#ok<STOUT,INUSD>
+            % Unnormalized photon fluence per bin on the central axis
+            throw(MException('MATLAB:class:AbstractMember', 'centralAxisBinFluence of %s needs to be implemented.', class(this)));
+        end
+
+        function energyEdges = defaultEnergyEdges(this) %#ok<STOUT>
+            % Energy bin edges [MeV] used if no edges are requested
+            throw(MException('MATLAB:class:AbstractMember', 'defaultEnergyEdges of %s needs to be implemented.', class(this)));
+        end
+
     end
 
     methods
@@ -202,22 +211,27 @@ classdef (Abstract) matRad_PhotonSpectrum < handle
             end
         end
 
-        function fluence = interpolateInAngle(this, offAxisAngles, offAxisAngle, binFluenceAtIndex) %#ok<INUSL>
-            % Interpolates the normalized binned spectra of a table over the
-            % off-axis angle linearly; binFluenceAtIndex(i) returns the
-            % fluence of table entry i. Angles outside the table are clamped.
+        function fluence = interpolateInAngle(this, offAxisAngles, offAxisAngle, energyEdges, binFluenceAtIndex)
+            % Interpolates the binned spectra of a table over the off-axis
+            % angle linearly; binFluenceAtIndex(i, edges) returns the
+            % fluence of table entry i in the bins edges. Each entry is
+            % normalized over its full energy range (the default binning
+            % and the requested bins), so that cropping the requested bins
+            % does not change the interpolation weights. Angles outside
+            % the table are clamped.
             offAxisAngles = offAxisAngles(:)';
             theta = min(max(offAxisAngle, offAxisAngles(1)), offAxisAngles(end));
             iHigh = find(offAxisAngles >= theta, 1, 'first');
             iLow = max(iHigh - 1, 1);
-            fluenceHigh = binFluenceAtIndex(iHigh);
-            fluenceHigh = fluenceHigh / sum(fluenceHigh);
+            defaultEdges = this.defaultEnergyEdges();
+            fullRange = [min(defaultEdges(1), energyEdges(1)) max(defaultEdges(end), energyEdges(end))];
+            normalizedFluence = @(i) binFluenceAtIndex(i, energyEdges) / sum(binFluenceAtIndex(i, fullRange));
+            fluenceHigh = normalizedFluence(iHigh);
             if iLow == iHigh || offAxisAngles(iHigh) == theta
                 fluence = fluenceHigh;
                 return
             end
-            fluenceLow = binFluenceAtIndex(iLow);
-            fluenceLow = fluenceLow / sum(fluenceLow);
+            fluenceLow = normalizedFluence(iLow);
             f = (theta - offAxisAngles(iLow)) / (offAxisAngles(iHigh) - offAxisAngles(iLow));
             fluence = (1 - f) * fluenceLow + f * fluenceHigh;
         end

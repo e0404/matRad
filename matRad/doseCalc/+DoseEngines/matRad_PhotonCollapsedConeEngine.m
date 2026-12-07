@@ -247,7 +247,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
 
             [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
             if isempty(this.spectrumModel)
-                matRad_cfg.dispError(msg);
+                matRad_cfg.dispError('%s', msg);
             elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end

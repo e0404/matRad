@@ -5,8 +5,8 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     % The energy fluence spectrum (functions 12 to 14 in table 2 of [1]) is a
     % thin-target bremsstrahlung spectrum attenuated by tungsten and
     % aluminium,
-    %   psi(E) = psi_thin(E) exp(-mu_W(E) c1^2 - mu_Al(E) c2^2)
-    %            + c4 delta(E - 0.511 MeV),
+    %   psi(E) = [psi_thin(E) + c4 delta(E - 0.511 MeV)]
+    %            exp(-mu_W(E) c1^2 - mu_Al(E) c2^2),
     %   psi_thin(E) = [1 + c3 E/Ee + (E/Ee)^2] [ln(Ee (Ee - E) / E + 1.65) - 0.5]
     % for E < Ee, with the mean kinetic energy Ee of the incident electrons,
     % the effective thicknesses c1^2 and c2^2 [g/cm^2] of tungsten and
@@ -83,7 +83,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
                 matRad_cfg.dispError('The Ali-Rogers spectrum needs a struct with the parameters electronEnergy, c1, c2 and c3.');
             end
             this.assignParameters(parameters);
-            this.validate();
+            validate(this);
         end
 
     end
@@ -93,9 +93,9 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
         function fluence = centralAxisBinFluence(this, energyEdges)
             % Photon fluence per bin on the central axis
             if numel(this.offAxisAngles) > 1
-                fluence = this.interpolateInAngle(this.offAxisAngles, 0, @(i) this.binFluenceOfEntry(i, energyEdges));
+                fluence = this.interpolateInAngle(this.offAxisAngles, 0, energyEdges, @(i, edges) binFluenceOfEntry(this, i, edges));
             else
-                fluence = this.binFluenceOfEntry(1, energyEdges);
+                fluence = binFluenceOfEntry(this, 1, energyEdges);
             end
         end
 
@@ -103,7 +103,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             % Interpolates the off-axis parameter entries, or softens the
             % central axis spectrum if only one entry is given
             if numel(this.offAxisAngles) > 1
-                fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, @(i) this.binFluenceOfEntry(i, energyEdges));
+                fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, energyEdges, @(i, edges) binFluenceOfEntry(this, i, edges));
             else
                 fluence = binFluence@matRad_PhotonSpectrum(this, energyEdges, offAxisAngle);
             end
@@ -117,6 +117,9 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
 
     end
 
+    % private methods are called with function syntax: Octave denies
+    % this.method() for them once the class was loaded by meta.class.fromName
+    % (matRad_findSubclasses)
     methods (Access = private)
 
         function fluence = binFluenceOfEntry(this, i, energyEdges)
@@ -136,9 +139,11 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             for j = 1:numel(electronEnergies)
                 fluence = fluence + weights(j) * this.continuumBinFluence(energyEdges, electronEnergies(j), entry(this.c3), thickness);
             end
+            % the 511 keV line is part of psi_thin and thus filtered as well
+            % (function 13)
             ix = find(energyEdges(1:end - 1) <= this.annihilationEnergy & energyEdges(2:end) > this.annihilationEnergy, 1);
             if ~isempty(ix)
-                fluence(ix) = fluence(ix) + entry(this.c4) / this.annihilationEnergy;
+                fluence(ix) = fluence(ix) + entry(this.c4) / this.annihilationEnergy * this.filtration(this.annihilationEnergy, thickness);
             end
         end
 
@@ -190,10 +195,16 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             E = (pieceLo' + half) + half * nodes;
             ratio = E / electronEnergy;
             psiThin = (1 + c3 * ratio + ratio.^2) .* (log(electronEnergy * (electronEnergy - E) ./ E + 1.65) - 0.5);
-            psi = max(psiThin, 0) .* exp(-matRad_PhotonSpectrumAliRogers.muTungsten(E) * thickness(1) - ...
-                                         matRad_PhotonSpectrumAliRogers.muAluminium(E) * thickness(2));
+            psi = max(psiThin, 0) .* matRad_PhotonSpectrumAliRogers.filtration(E, thickness);
             pieceFluence = half .* ((psi ./ E) * nodeWeights(:));
             fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(lo) 1])';
+        end
+
+        function transmission = filtration(energy, thickness)
+            % Transmission exp(-mu_W(E) c1^2 - mu_Al(E) c2^2) through the
+            % effective tungsten and aluminium thicknesses [g/cm^2]
+            transmission = exp(-matRad_PhotonSpectrumAliRogers.muTungsten(energy) * thickness(1) - ...
+                               matRad_PhotonSpectrumAliRogers.muAluminium(energy) * thickness(2));
         end
 
         function mu = muTungsten(energy)
