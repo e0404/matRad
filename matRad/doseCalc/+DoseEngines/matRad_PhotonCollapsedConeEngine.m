@@ -26,8 +26,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
     %     within max(geometricLateralCutOff, scatterCutOff) around each ray
     %   - normalizationDepth: depth [mm] of the absolute dose normalization
-    %   - energySpectrum: photon energy spectrum (struct with the fields energy [MeV] and fluence, or an EGSnrc spectrum
-    %     file). Default: empty, i.e. machine.data.energySpectrum
+    %   - energySpectrum: photon energy spectrum, see matRad_PhotonSpectrum.create (spectrum object, struct with a type
+    %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e.
+    %     machine.data.energySpectrum
     %   - useMex: use the compiled transport if available
     %   - numThreads: number of OpenMP threads of the mex file (0 = default)
     %   - hardeningCorrection: use the depth dependent effective attenuation mu0 / (1 + beta d) of the TERMA, with mu0
@@ -77,7 +78,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
         scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
         normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
-        energySpectrum = [] % photon energy spectrum (struct or EGSnrc spectrum file), empty: machine.data.energySpectrum
+        energySpectrum = [] % photon energy spectrum (see matRad_PhotonSpectrum.create), empty: machine.data.energySpectrum
         useMex = true % use the compiled transport matRad_collapsedConeMex if available
         numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
         enableDijSampling = true % enable the lateral sampling of the dose influence matrix
@@ -91,6 +92,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     properties (SetAccess = protected, GetAccess = public)
         kernel % fitted kernel (polar bins, A, a, B, b) used for the transport
         kernelSpectrumInfo % TERMA weighting of the energy spectrum used to build the kernel
+        spectrumModel % photon spectrum object (matRad_PhotonSpectrum) of the dose calculation
         normalizationFactor % absolute dose normalization factor
         penumbraFWHM % penumbra FWHM [mm] at the isocenter from the machine data
         mexAvailable = false % true if the compiled transport is used
@@ -243,12 +245,13 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % smallest voxel size of the dose grid
             matRad_cfg = MatRad_Config.instance();
 
-            [spectrum, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
-            if isempty(spectrum)
+            [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
+            if isempty(this.spectrumModel)
                 matRad_cfg.dispError(msg);
             elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
+            spectrum = this.spectrumModel.getBinnedSpectrum(0);
 
             settings = this.kernelSettings;
             fitSettings = struct('numPolarAngles', settings.numPolarAngles, ...
@@ -529,7 +532,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 msg = sprintf('Collapsed cone kernel database %s not found!', kernelDatabase);
                 return
             end
-            [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
+            try
+                [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
+            catch err
+                spectrum = [];
+                spectrumMsg = sprintf('Invalid photon energy spectrum: %s', err.message);
+            end
             if isempty(spectrum)
                 msg = spectrumMsg;
                 return
@@ -580,36 +588,37 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         end
 
         function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
-            % Returns the photon energy spectrum: the given spectrum (struct
-            % or EGSnrc spectrum file) or else machine.data.energySpectrum.
-            % Machines without spectrum and a nominal energy of 6 MV use the
-            % 6 MV spectrum of ompMC until the machine data provides one.
-            % An empty spectrum comes with the reason in msg.
-            spectrum = [];
+            % Returns the photon spectrum object (matRad_PhotonSpectrum) of
+            % the given spectrum (see matRad_PhotonSpectrum.create) or else
+            % of machine.data.energySpectrum. Machines without spectrum and a
+            % nominal energy of 6 MV use the 6 MV spectrum of ompMC until the
+            % machine data provides one. An empty spectrum comes with the
+            % reason in msg.
+            source = [];
             msg = '';
             if ~isempty(energySpectrum)
-                if ischar(energySpectrum)
-                    if exist(energySpectrum, 'file') ~= 2
-                        msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
-                        return
-                    end
-                    spectrum = matRad_readEgsnrcSpectrum(energySpectrum);
-                else
-                    spectrum = energySpectrum;
+                if ischar(energySpectrum) && exist(energySpectrum, 'file') ~= 2
+                    spectrum = [];
+                    msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
+                    return
                 end
+                source = energySpectrum;
             elseif isfield(machine.data, 'energySpectrum')
-                spectrum = machine.data.energySpectrum;
+                source = machine.data.energySpectrum;
             elseif isfield(machine.data, 'energy') && machine.data.energy == 6
                 matRad_cfg = MatRad_Config.instance();
                 spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
                 if exist(spectrumFile, 'file') == 2
-                    spectrum = matRad_readEgsnrcSpectrum(spectrumFile);
+                    source = spectrumFile;
                     msg = 'The machine contains no energy spectrum, the Mohan 6 MV spectrum of ompMC is used.';
                 end
             end
-            if isempty(spectrum) && isempty(msg)
+            if isempty(source)
+                spectrum = [];
                 msg = 'No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum!';
+                return
             end
+            spectrum = matRad_PhotonSpectrum.create(source);
         end
 
         function [dirs, weights] = getConeDirections(kernel, numAzimuthalAngles)

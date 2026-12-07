@@ -48,6 +48,14 @@ spectrum = struct('energy', 1, 'fluence', 1);
 function spectrum = helper_genericSpectrum()
 machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
 spectrum = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+spectrum = spectrum.getBinnedSpectrum(0);
+
+function helper_assertSameSpectrum(spectrum, expected)
+% compares the central axis binned spectra of two spectrum objects
+a = spectrum.getBinnedSpectrum(0);
+b = expected.getBinnedSpectrum(0);
+assertElementsAlmostEqual(a.energy, b.energy, 'relative', 1e-12);
+assertElementsAlmostEqual(a.fluence, b.fluence, 'relative', 1e-12);
 
 function machine = helper_removeSpectrum(machine)
 if isfield(machine.data, 'energySpectrum')
@@ -249,17 +257,31 @@ spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra',
 % 6 MV machine without spectrum: the 6 MV spectrum of ompMC
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
 assertFalse(isempty(msg));
-assertEqual(spectrum, matRad_readEgsnrcSpectrum(spectrumFile));
+helper_assertSameSpectrum(spectrum, matRad_PhotonSpectrumHistogram(spectrumFile));
+data = matRad_readEgsnrcSpectrum(spectrumFile);
+binned = spectrum.getBinnedSpectrum(0);
+assertEqual(binned.energy, data.energy);
+assertElementsAlmostEqual(binned.fluence, data.fluence, 'relative', 1e-12);
 
-% spectrum of the machine, overruled by a given spectrum or spectrum file
+% spectrum of the machine (untyped histogram or typed struct), overruled by
+% a given spectrum, spectrum file or spectrum object
 machine.data.energySpectrum = struct('energy', [1 2], 'fluence', [1 1]);
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
 assertTrue(isempty(msg));
-assertEqual(spectrum, machine.data.energySpectrum);
+binned = spectrum.getBinnedSpectrum(0);
+assertEqual(binned.energy, [1 2]);
+assertEqual(binned.fluence, [0.5 0.5]);
+fippel = struct('type', 'fippel', 'l', 0.3, 'b', 0.6, 'minEnergy', 0.1, 'maxEnergy', 6);
+machine.data.energySpectrum = fippel;
+spectrum = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+assertTrue(isa(spectrum, 'matRad_PhotonSpectrumFippel'));
 given = struct('energy', 3, 'fluence', 1);
-assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(given, machine), given);
-assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(spectrumFile, machine), ...
-            matRad_readEgsnrcSpectrum(spectrumFile));
+helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(given, machine), ...
+                          matRad_PhotonSpectrumHistogram(given));
+helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(spectrumFile, machine), ...
+                          matRad_PhotonSpectrumHistogram(spectrumFile));
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset, machine) == preset);
 
 % other energies need a spectrum
 machine = helper_removeSpectrum(machine);
@@ -272,6 +294,10 @@ pln.propDoseCalc.energySpectrum = given;
 assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
 pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+pln.propDoseCalc.energySpectrum = struct('type', 'noSuchSpectrumType');
+[available, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine);
+assertFalse(available);
+assertFalse(isempty(msg));
 
 function test_energySpectrumUsedByEngine
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
@@ -281,6 +307,14 @@ engine.calcDoseInfluence(ct, cst, stf);
 info = engine.kernelSpectrumInfo;
 assertEqual(info.kernelWeights, double(info.kernelEnergies == 2));
 assertEqual(engine.kernel.minRadius, 3);
+assertTrue(isa(engine.spectrumModel, 'matRad_PhotonSpectrumHistogram'));
+
+% an analytical spectrum object is binned on its native grid
+pln.propDoseCalc.energySpectrum = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+binned = pln.propDoseCalc.energySpectrum.getBinnedSpectrum(0);
+assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, binned.fluence, 'relative', 1e-12);
 
 pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);

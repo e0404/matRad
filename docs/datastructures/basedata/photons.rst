@@ -10,7 +10,7 @@ The first sub level of the structure 'machine' contains the fields 'meta' and 'd
 
 machine.version
 ---------------
-Specifies the version of the machine file. If not present, version 1 is assumed. Currently version 1 and 2 are supported. 
+Specifies the version of the machine file. If not present, version 1 is assumed. Currently version 1 and 2 are supported.
 Version 2 is the current standard used in matRad. It's main difference to version 1 is that kernel normalization does not imply a convolution grid of 0.5 mm.
 
 machine.meta
@@ -40,7 +40,7 @@ This subfield contains the detailed dosimetric machine information. It is curren
 
 machine.data.energy
 ^^^^^^^^^^^^^^^^^^^
-Maximum photon energy in MeV. Corresponds to the acceleration potential in MV. 
+Maximum photon energy in MeV. Corresponds to the acceleration potential in MV.
 
 machine.data.betas
 ^^^^^^^^^^^^^^^^^^
@@ -51,23 +51,34 @@ machine.data.m
 Attenuation factor (obtained from kernel fitting).
 
 machine.data.primaryFluence
-^^^^^^^^^^^^^^^^^^^^^^^^^^^ 
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Radial fluence distribution of a photon beam.
+
+machine.data.energySpectrum
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(optional) Photon energy spectrum of the beam, used by the collapsed cone engine. It is stored as plain struct and converted to a spectrum object with :func:`matRad_PhotonSpectrum.create`.
+The field ``type`` selects the spectrum class by its short name, the remaining fields are the parameters of that class:
+
+* ``'histogram'`` (:class:`matRad_PhotonSpectrumHistogram`): ``fluence`` (relative photon fluence per bin) with ``energyEdges`` or ``energy`` (bin centers) [MeV]; optionally one row of ``fluence`` per entry of ``offAxisAngles`` [deg]. A struct without ``type`` with ``energy`` and ``fluence`` is read as histogram as well.
+* ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
+* ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
+
+All types accept ``offAxisSoftening``. With ``struct('type', 'hvl')`` the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), which is the default of the ``'fippel'`` type.
 
 machine.data.kernelPos
 ^^^^^^^^^^^^^^^^^^^^^^
-Lateral Kernel evaluation positions in [mm]. Alle kernels in machine.data.kernel are tabulated at these positions.
+Lateral Kernel evaluation positions in [mm]. All kernels in machine.data.kernel are tabulated at these positions.
 
 machine.data.penumbraFWHMatIso
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Penumbra full width half maximum (FWHM) at isocenter in [mm]. 
+Penumbra full width half maximum (FWHM) at isocenter in [mm].
 This value is used to convert between penumbra and source width and in kernel convolution with the field function.
 
 machine.data.kernel
 ^^^^^^^^^^^^^^^^^^^
-Structure Array with all kernels by SSD. 
+Structure Array with all kernels by SSD.
 Each kernel struct contains the field ``SSD`` to tell the corresponding SSD for which the kernel components were fitted.
-Further fields enumerate the kernels, i.e.: ``kernel1``, ``kernel2``, ``kernel3``, etc. 
+Further fields enumerate the kernels, i.e.: ``kernel1``, ``kernel2``, ``kernel3``, etc.
 Each kernel is tabulated at the positions given in ``machine.data.kernelPos`` and has been fitted to the measured data.
 Number of kernels must match the length of ``machine.data.betas``.
 

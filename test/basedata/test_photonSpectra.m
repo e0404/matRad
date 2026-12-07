@@ -1,0 +1,221 @@
+function test_suite = test_photonSpectra
+
+test_functions = localfunctions();
+
+initTestSuite;
+
+function spectrumFile = helper_mohan6File()
+matRad_cfg = MatRad_Config.instance();
+spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
+
+function spectrum = helper_fippel()
+spectrum = matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'minEnergy', 0.1, 'maxEnergy', 6));
+
+function test_availableSpectra
+classList = matRad_PhotonSpectrum.getAvailableSpectra();
+assertEqual(sort({classList.shortName}), {'aliRogers', 'fippel', 'histogram'});
+
+function test_histogramFromStructKeepsBins
+spectrum = matRad_PhotonSpectrum.create(struct('energy', [0.5 1 2 4], 'fluence', [1 2 3 2]));
+assertTrue(isa(spectrum, 'matRad_PhotonSpectrumHistogram'));
+binned = spectrum.getBinnedSpectrum();
+assertEqual(binned.energy, [0.5 1 2 4]);
+assertElementsAlmostEqual(binned.fluence, [1 2 3 2] / 8, 'relative', 1e-14);
+assertElementsAlmostEqual(binned.energyEdges, [0.25 0.75 1.5 3 5], 'relative', 1e-14);
+singleBinSpectrum = matRad_PhotonSpectrum.create(struct('energy', 2, 'fluence', 1));
+singleBin = singleBinSpectrum.getBinnedSpectrum();
+assertEqual(singleBin.energy, 2);
+assertEqual(singleBin.fluence, 1);
+
+function test_histogramFromEgsnrcFile
+spectrum = matRad_PhotonSpectrum.create(helper_mohan6File());
+data = matRad_readEgsnrcSpectrum(helper_mohan6File());
+binned = spectrum.getBinnedSpectrum(0);
+assertEqual(binned.energyEdges, data.energyEdges);
+assertEqual(binned.energy, data.energy);
+assertElementsAlmostEqual(binned.fluence, data.fluence, 'relative', 1e-12);
+
+function test_histogramRebinningConservesFluence
+spectrum = matRad_PhotonSpectrumHistogram(helper_mohan6File());
+native = spectrum.getBinnedSpectrum(0);
+% merging pairs of native bins sums their fluence
+coarse = spectrum.getBinnedSpectrum(0, native.energyEdges(1:2:end));
+assertElementsAlmostEqual(coarse.fluence, native.fluence(1:2:end) + native.fluence(2:2:end), 'absolute', 1e-14);
+% splitting a bin distributes its fluence according to the width
+fine = spectrum.getBinnedSpectrum(0, [0 0.125 0.25 6]);
+assertElementsAlmostEqual(fine.fluence(1), fine.fluence(2), 'relative', 1e-12);
+assertElementsAlmostEqual(fine.fluence(1) + fine.fluence(2), native.fluence(1), 'relative', 1e-12);
+% bins beyond the tabulated range get no fluence
+wide = spectrum.getBinnedSpectrum(0, [0 3 6 10]);
+assertEqual(wide.fluence(3), 0);
+
+function test_histogramOffAxisTable
+table = struct('energyEdges', [0 1 2 3], 'fluence', [1 1 2; 2 1 1], 'offAxisAngles', [0 10]);
+spectrum = matRad_PhotonSpectrumHistogram(table);
+center = spectrum.getBinnedSpectrum(0);
+edge = spectrum.getBinnedSpectrum(10);
+middle = spectrum.getBinnedSpectrum(5);
+assertElementsAlmostEqual(center.fluence, [1 1 2] / 4, 'relative', 1e-14);
+assertElementsAlmostEqual(edge.fluence, [2 1 1] / 4, 'relative', 1e-14);
+assertElementsAlmostEqual(middle.fluence, 0.5 * (center.fluence + edge.fluence), 'relative', 1e-14);
+outside = spectrum.getBinnedSpectrum(20);
+assertElementsAlmostEqual(outside.fluence, edge.fluence, 'relative', 1e-14);
+assertTrue(spectrum.meanEnergy(10) < spectrum.meanEnergy(0));
+
+function test_histogramInvalidInput
+assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 -1])));
+assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energyEdges', [0 1], 'fluence', [1 1])));
+invalidTable = struct('energyEdges', [0 1 2], 'fluence', [1 1; 1 1], 'offAxisAngles', [5 0]);
+assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(invalidTable));
+assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(3));
+
+function test_fippelBinFluenceMatchesIntegral
+spectrum = helper_fippel();
+edges = [0 0.05 0.5 1 2 4 6 8];
+binned = spectrum.getBinnedSpectrum(0, edges);
+density = @(E) E.^0.3 .* exp(-0.6 * E) .* (E >= 0.1 & E <= 6);
+expected = zeros(1, numel(edges) - 1);
+for i = 1:numel(expected)
+    expected(i) = integral(density, edges(i), edges(i + 1), 'AbsTol', 1e-12, 'RelTol', 1e-10);
+end
+assertElementsAlmostEqual(binned.fluence, expected / sum(expected), 'relative', 1e-8);
+assertEqual(binned.fluence(1), 0);
+assertEqual(binned.fluence(end), 0);
+
+function test_fippelMeanEnergy
+% without truncation the mean energy is (l + 1) / b
+spectrum = matRad_PhotonSpectrumFippel(struct('l', 1.5, 'b', 1, 'minEnergy', 0, 'maxEnergy', 60));
+assertElementsAlmostEqual(spectrum.meanEnergy(0, linspace(0, 60, 6001)), 2.5, 'relative', 1e-4);
+
+function test_fippelOffAxisSoftening
+spectrum = helper_fippel();
+assertEqual(spectrum.offAxisSoftening.type, 'hvl');
+% equations 15 and 21 of Fippel et al 2003
+theta = 8;
+ratio = 1 + 0.00181 * theta + 0.00202 * theta^2 - 0.0000942 * theta^3;
+s = ratio^(-1 / 0.45);
+assertElementsAlmostEqual(spectrum.softeningFactor(theta), s, 'relative', 1e-12);
+% the off-axis spectrum is the central axis spectrum with scaled energies
+edges = linspace(0, 6, 61);
+offAxis = spectrum.getBinnedSpectrum(theta, edges * s);
+center = spectrum.getBinnedSpectrum(0, edges);
+assertElementsAlmostEqual(offAxis.fluence, center.fluence, 'absolute', 1e-14);
+assertElementsAlmostEqual(spectrum.meanEnergy(theta, edges * s), s * spectrum.meanEnergy(0, edges), 'relative', 1e-12);
+% clamped beyond the maximum angle, no softening on the central axis
+assertEqual(spectrum.softeningFactor(30), spectrum.softeningFactor(15));
+assertEqual(spectrum.softeningFactor(0), 1);
+spectrum.offAxisSoftening = struct('type', 'none');
+assertEqual(spectrum.softeningFactor(10), 1);
+spectrum.offAxisSoftening = struct('type', 'unknown');
+assertExceptionThrown(@() spectrum.softeningFactor(10));
+
+function test_fippelInvalidParameters
+assertExceptionThrown(@() matRad_PhotonSpectrumFippel(struct('l', -2, 'b', 1, 'minEnergy', 0, 'maxEnergy', 6)));
+assertExceptionThrown(@() matRad_PhotonSpectrumFippel(struct('l', 1, 'b', 1, 'minEnergy', 6, 'maxEnergy', 1)));
+assertExceptionThrown(@() matRad_PhotonSpectrumFippel());
+
+function test_aliRogersContinuum
+spectrum = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2));
+Ee = 6;
+edges = [0 0.3 1 2 4 5.9 6 7];
+binned = spectrum.getBinnedSpectrum(0, edges);
+psi = @(E) (1 - 1.2 * E / Ee + (E / Ee).^2) .* (log(Ee * (Ee - E) ./ E + 1.65) - 0.5) .* ...
+    exp(-matRad_PhotonSpectrumAliRogers.muTungsten(E) * 1.2^2 - matRad_PhotonSpectrumAliRogers.muAluminium(E) * 5^2);
+expected = zeros(1, numel(edges) - 1);
+for i = 1:numel(expected)
+    lo = max(edges(i), 0.01);
+    hi = min(edges(i + 1), Ee);
+    if hi > lo
+        expected(i) = integral(@(E) psi(E) ./ E, lo, hi, 'AbsTol', 1e-14, 'RelTol', 1e-10);
+    end
+end
+assertElementsAlmostEqual(binned.fluence, expected / sum(expected), 'relative', 1e-4);
+assertEqual(binned.fluence(end), 0);
+
+function test_aliRogersAnnihilationLine
+base = struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2);
+edges = linspace(0, 6, 61);
+continuumSpectrum = matRad_PhotonSpectrumAliRogers(base);
+continuum = continuumSpectrum.getBinnedSpectrum(0, edges);
+withLine = base;
+withLine.c4 = 0.05;
+lineSpectrum = matRad_PhotonSpectrumAliRogers(withLine);
+line = lineSpectrum.getBinnedSpectrum(0, edges);
+lineBin = find(edges(1:end - 1) <= 0.511 & edges(2:end) > 0.511);
+other = setdiff(1:numel(continuum.fluence), lineBin);
+% only the 511 keV bin gains fluence, the other bins keep their ratios
+assertTrue(line.fluence(lineBin) / sum(line.fluence(other)) > continuum.fluence(lineBin) / sum(continuum.fluence(other)));
+assertElementsAlmostEqual(line.fluence(other) / sum(line.fluence(other)), ...
+                          continuum.fluence(other) / sum(continuum.fluence(other)), 'relative', 1e-12);
+
+function test_aliRogersEnergySpread
+base = struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2);
+spread = base;
+spread.energySpread = 5;
+edges = linspace(0, 8, 81);
+monoSpectrum = matRad_PhotonSpectrumAliRogers(base);
+mono = monoSpectrum.getBinnedSpectrum(0, edges);
+spreadModel = matRad_PhotonSpectrumAliRogers(spread);
+spreadSpectrum = spreadModel.getBinnedSpectrum(0, edges);
+aboveEe = edges(1:end - 1) >= 6;
+assertEqual(sum(mono.fluence(aboveEe)), 0);
+assertTrue(sum(spreadSpectrum.fluence(aboveEe)) > 0);
+assertTrue(all(spreadSpectrum.fluence(edges(1:end - 1) >= 6 * 1.075) == 0));
+
+function test_aliRogersPresets
+names = matRad_PhotonSpectrumAliRogers.presetNames();
+assertEqual(numel(names), 9);
+meanEnergy = zeros(size(names));
+for i = 1:numel(names)
+    spectrum = matRad_PhotonSpectrumAliRogers.fromPreset(names{i});
+    binned = spectrum.getBinnedSpectrum(0);
+    assertTrue(all(isfinite(binned.fluence)) && all(binned.fluence >= 0));
+    meanEnergy(i) = spectrum.meanEnergy();
+end
+% the mean energy increases with the nominal energy of the Varian beams
+assertTrue(all(diff(meanEnergy(1:4)) > 0));
+assertTrue(meanEnergy(2) > 1.3 && meanEnergy(2) < 2);
+assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers.fromPreset('noSuchLinac'));
+
+function test_aliRogersOffAxisTable
+table = struct('electronEnergy', 6, 'c1', [1.2 2], 'c2', [5 5], 'c3', -1.2, 'offAxisAngles', [0 10]);
+spectrum = matRad_PhotonSpectrumAliRogers(table);
+edges = linspace(0, 6, 61);
+center = spectrum.getBinnedSpectrum(0, edges);
+edge = spectrum.getBinnedSpectrum(10, edges);
+middle = spectrum.getBinnedSpectrum(5, edges);
+assertElementsAlmostEqual(middle.fluence, 0.5 * (center.fluence + edge.fluence), 'relative', 1e-12);
+% more tungsten hardens the spectrum
+assertTrue(spectrum.meanEnergy(10, edges) > spectrum.meanEnergy(0, edges));
+assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', [1 2 3], 'c2', 5, 'c3', -1, ...
+                                                                'offAxisAngles', [0 10])));
+
+function test_structRoundTrip
+spectra = {matRad_PhotonSpectrumHistogram(helper_mohan6File()), helper_fippel(), ...
+           matRad_PhotonSpectrumAliRogers.fromPreset('elekta6')};
+for i = 1:numel(spectra)
+    s = spectra{i}.toStruct();
+    copy = matRad_PhotonSpectrum.create(s);
+    assertEqual(class(copy), class(spectra{i}));
+    assertEqual(copy.getBinnedSpectrum(7), spectra{i}.getBinnedSpectrum(7));
+end
+assertExceptionThrown(@() matRad_PhotonSpectrum.create(struct('type', 'noSuchSpectrumType')));
+assertExceptionThrown(@() matRad_PhotonSpectrum.create(42));
+
+function test_writeEgsnrcSpectrum
+spectrum = matRad_PhotonSpectrumAliRogers.fromPreset('varian10');
+fileName = fullfile(helper_temporaryFolder('matRad_test_spectra'), 'varian10.spectrum');
+spectrum.writeEgsnrcSpectrum(fileName, 5);
+data = matRad_readEgsnrcSpectrum(fileName);
+binned = spectrum.getBinnedSpectrum(5);
+assertElementsAlmostEqual(data.energyEdges, binned.energyEdges, 'relative', 1e-7);
+assertElementsAlmostEqual(data.fluence, binned.fluence, 'relative', 1e-8);
+
+function test_invalidBinning
+spectrum = helper_fippel();
+assertExceptionThrown(@() spectrum.getBinnedSpectrum(0, [0 2 1]));
+assertExceptionThrown(@() spectrum.getBinnedSpectrum(-1));
+assertExceptionThrown(@() spectrum.getBinnedSpectrum(0, [7 8]));
+
+function test_offAxisAngleFromIsoDistance
+assertElementsAlmostEqual(matRad_PhotonSpectrum.offAxisAngleFromIsoDistance([0 -200], 1000), [0 atand(0.2)], 'relative', 1e-14);
