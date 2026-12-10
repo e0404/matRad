@@ -65,6 +65,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `matRad_TopasMCEngine`: helium beams above 125 MeV/u had ranges that were too short. TOPAS builds its EM tables only up to 500 MeV total kinetic energy by default, and the engine now extends them to 9500 MeV (`test_topasEMTableRange`)
 - `matRad_MCemittanceBaseData` on Octave: depth dose curves starting at a depth > 0 (such as the generic helium machine) were interpolated to NA at the surface, so the Bragg peak width could not be determined and the fitted energy spread was far too large (e.g. 7.7 % instead of 1.0 % at 71 MeV/u). The curves are now extrapolated as in Matlab (`test_MCemittanceBaseData`)
 
+- `matRad_identifyClassesByConstantProperties` uses deferred `feval` constructor wrappers on Octave, avoiding a constructor-handle bug that prevents discovered non-package classes from calling their own private or protected methods with dot syntax (including `matRad_StfGeneratorPhotonVMAT.setupArcAngles`)
+
 ### Changed
 
 - Consistency handling of gantry and couch angles in external beam stf generators was reworked: the property setters no longer silently pad or trim the respective other angle vector. Inconsistent numbers of gantry and couch angles now throw an error, both when set via `pln.propStf` and (on use) when set directly on the generator. As a documented convenience, a scalar couch angle is valid for any number of gantry angles and is applied to all beams
