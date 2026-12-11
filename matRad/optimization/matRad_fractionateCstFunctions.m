@@ -8,6 +8,12 @@ function cst = matRad_fractionateCstFunctions(cst, numOfFractions)
 % dose per fraction. Functions that do not act on a dose related quantity
 % (e.g. fluence objectives) are promoted but left untouched.
 %
+% Note that this function divides all dose parameters by the number of
+% fractions, irrespective of the optimization quantity of the function. The
+% optimization itself uses matRad_BackProjection.prepareCst, which resolves
+% quantity dependent fractionation and the conversion of dose prescriptions
+% to the optimization quantity.
+%
 % call:
 %   cst = matRad_fractionateCstFunctions(cst,numOfFractions)
 %

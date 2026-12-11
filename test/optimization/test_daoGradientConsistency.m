@@ -46,7 +46,7 @@ pln = p.pln;
 pln.propSeq.sequencer = 'siochi';
 resultGUI = matRad_sequencing(p.resultGUI, p.stf, pln);
 apertureInfo = resultGUI.sequencing.apertureInfo;
-optiProb = matRad_OptimizationProblemDAO(matRad_DoseProjection(), apertureInfo);
+optiProb = matRad_OptimizationProblemDAO(matRad_BackProjection(), apertureInfo);
 dij = p.dij;
 cst = helper_prepareCst(p.cst, dij, pln);
 vec = helper_perturbVector(apertureInfo);
@@ -64,7 +64,7 @@ resultGUI = p.resultGUI;
 resultGUI.w = 1 + 4 * mod((1:numel(resultGUI.w))' * 0.6180339887, 1);
 resultGUI = matRad_sequencing(resultGUI, p.stf, pln);
 apertureInfo = resultGUI.sequencing.apertureInfo;
-optiProb = matRad_OptimizationProblemDAO(matRad_DoseProjection(), apertureInfo);
+optiProb = matRad_OptimizationProblemDAO(matRad_BackProjection(), apertureInfo);
 dij = p.dij;
 cst = helper_prepareCst(p.cst, dij, pln);
 vec = helper_perturbVector(apertureInfo);
@@ -106,7 +106,7 @@ dij.totalNumOfBixels = nBixel;
 dij.numOfBeams       = numel(stf);
 
 cst = helper_prepareCst(p.cst, dij, pln);
-optiProb = matRad_OptimizationProblemVMAT(matRad_DoseProjection(), apertureInfo);
+optiProb = matRad_OptimizationProblemVMAT(matRad_BackProjection(), apertureInfo);
 vec = helper_perturbVector(apertureInfo);
 
 function doseMx = helper_syntheticDose(nVox, nBixel, cst)
