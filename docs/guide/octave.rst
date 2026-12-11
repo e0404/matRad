@@ -19,6 +19,18 @@ By default, Octave is distributed with 32-bit indexing on Linux, while for Windo
 
 While matRad can be used with Octave compiled either with 32-bit or 64-bit indexing, some clinically relevant treatment planning scenarios may require an influence matrix, which exceeds the maximum array size available with 32-bit indexing.
 
+Class discovery
+---------------
+
+Octave can incorrectly reject a class's own private or protected method calls
+after a constructor handle has been created with ``str2func``. This has been
+reproduced on Octave 10.3.0 on Windows, including with direct ``str2func`` calls.
+To avoid this, ``matRad_identifyClassesByConstantProperties`` returns anonymous
+constructor wrappers using ``feval`` on Octave. These accept the same constructor
+arguments. Use the returned ``className`` field to identify a class; the text of
+its ``handle`` field describes the wrapper. MATLAB still uses direct constructor
+handles.
+
 IPOPT
 -----
 

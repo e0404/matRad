@@ -92,6 +92,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - An unknown `useMaxApprox` of `matRad_OptimizationProblem` warns and uses the exact maximum instead of failing with an undefined variable, and the `'pnorm'` approximation uses the exact maximum instead of returning NaN if the maximum is not positive
 - The jacobian of voxel-wise worst case constraints (`'VWWC'`, `'VWWC_INV'`) was computed with the dose influence of the nominal scenario only, although the worst case of each voxel comes from another scenario, and deviated from the finite difference derivative of the constraint by up to about 30% on a test problem. Each part of it is now projected with the scenario of its voxels, and `matRad_getJacobianStructure` uses the bixels influencing the voxels in these scenarios instead of those of dij scenario 1, which also covers CT scenarios where scenario 1 is not computed
 
+- `matRad_identifyClassesByConstantProperties` uses deferred `feval` constructor wrappers on Octave, avoiding a constructor-handle bug that prevents discovered non-package classes from calling their own private or protected methods with dot syntax (including `matRad_StfGeneratorPhotonVMAT.setupArcAngles`)
+
 ### Changed
 
 - Consistency handling of gantry and couch angles in external beam stf generators was reworked: the property setters no longer silently pad or trim the respective other angle vector. Inconsistent numbers of gantry and couch angles now throw an error, both when set via `pln.propStf` and (on use) when set directly on the generator. As a documented convenience, a scalar couch angle is valid for any number of gantry angles and is applied to all beams
