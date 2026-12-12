@@ -61,6 +61,7 @@ for radMode = radModes
         pln.propDoseCalc.geometricLateralCutOff = 50;
         pln.propDoseCalc.dosimetricLateralCutOff = 0.995;
         pln.propDoseCalc.kernelCutOff = Inf;
+        pln.propDoseCalc.bixelPrimaryFluence = 'weighted';
     end
     if radMode == "carbon" || radMode == "oxygen"
         pln.bioModel = 'LEM';

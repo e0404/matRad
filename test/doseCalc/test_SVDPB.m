@@ -182,12 +182,14 @@ function test_suite = test_SVDPB
         restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
 
         gantryAngles = [0 90 180 270];
-        integralDose = zeros(size(gantryAngles));
-        for i = 1:numel(gantryAngles)
-            dose = helper_offAxisBixelDose(gantryAngles(i),[30 0 0],true);
-            integralDose(i) = sum(dose(:));
+        for mode = {'weighted','convolved'}
+            integralDose = zeros(size(gantryAngles));
+            for i = 1:numel(gantryAngles)
+                dose = helper_offAxisBixelDose(gantryAngles(i),[30 0 0],mode{1});
+                integralDose(i) = sum(dose(:));
+            end
+            assertElementsAlmostEqual(integralDose,integralDose(1)*ones(size(gantryAngles)),'relative',1e-3);
         end
-        assertElementsAlmostEqual(integralDose,integralDose(1)*ones(size(gantryAngles)),'relative',1e-3);
 
     function test_customPrimaryFluenceTiltDirection
         % The primary fluence grows with the distance to the central axis,
@@ -195,13 +197,128 @@ function test_suite = test_SVDPB
         restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
 
         for rayPosX = [-30 30]
-            [doseCustom,x] = helper_offAxisBixelDose(0,[rayPosX 0 0],true);
-            doseUniform = helper_offAxisBixelDose(0,[rayPosX 0 0],false);
+            [doseCustom,x] = helper_offAxisBixelDose(0,[rayPosX 0 0],'convolved');
+            doseUniform = helper_offAxisBixelDose(0,[rayPosX 0 0],'uniform');
 
             centroidCustom = sum(x(:).*doseCustom(:))/sum(doseCustom(:));
             centroidUniform = sum(x(:).*doseUniform(:))/sum(doseUniform(:));
             assertTrue(sign(centroidCustom - centroidUniform) == sign(rayPosX));
         end
+
+    function test_weightedPrimaryFluenceScalesUniformBixel
+        % A weighted bixel is the uniform bixel scaled by its mean primary
+        % fluence. The weight is the mean over the bixel, so the bixel
+        % carries the total fluence of the convolved bixel: their integral
+        % doses agree although the dose shapes do not
+        restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
+
+        rayPositions = [0 0 0; 30 0 0; -20 0 15];
+        for i = 1:size(rayPositions,1)
+            rayPosBev = rayPositions(i,:);
+            doseUniform = helper_offAxisBixelDose(0,rayPosBev,'uniform');
+            doseWeighted = helper_offAxisBixelDose(0,rayPosBev,'weighted');
+            doseConvolved = helper_offAxisBixelDose(0,rayPosBev,'convolved');
+
+            weight = sum(doseWeighted(:))/sum(doseUniform(:));
+            assertElementsAlmostEqual(doseWeighted,weight*doseUniform,'absolute',1e-6*max(doseWeighted(:)));
+
+            % The ramp fluence equals the distance to the axis [mm]: average
+            % it over the 5 mm bixel sampled at the default 0.5 mm
+            % convolution resolution
+            g = 0.5*((0:9) - 4.5);
+            [gx,gz] = meshgrid(g + rayPosBev(1),g + rayPosBev(3));
+            expectedWeight = mean(sqrt(gx(:).^2 + gz(:).^2));
+            assertElementsAlmostEqual(weight,expectedWeight,'relative',1e-4);
+            assertElementsAlmostEqual(sum(doseWeighted(:)),sum(doseConvolved(:)),'relative',1e-3);
+        end
+
+    function test_bixelPrimaryFluenceDefaultsToWeighted
+        pln = struct('radiationMode','photons','machine','Generic');
+        pln.propDoseCalc.engine = 'SVDPB';
+        engine = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getEngineFromPln(pln);
+        assertEqual(engine.bixelPrimaryFluence,'weighted');
+
+    function test_useCustomPrimaryPhotonFluenceIsDeprecated
+        % The old switch still configures bixelPrimaryFluence, with a
+        % deprecation warning
+        legacyValues = {true,false};
+        expectedModes = {'convolved','uniform'};
+        for i = 1:numel(legacyValues)
+            pln = struct('radiationMode','photons','machine','Generic');
+            pln.propDoseCalc.engine = 'SVDPB';
+            pln.propDoseCalc.useCustomPrimaryPhotonFluence = legacyValues{i};
+            [logEntries,engine] = helper_captureLog(@() DoseEngines.matRad_PhotonPencilBeamSVDEngine.getEngineFromPln(pln));
+            assertTrue(helper_logContains(logEntries,'DEP','useCustomPrimaryPhotonFluence'));
+            assertFalse(helper_logContains(logEntries,'WARNING','useCustomPrimaryPhotonFluence'));
+            assertEqual(engine.bixelPrimaryFluence,expectedModes{i});
+
+            engine.bixelPrimaryFluence = 'weighted';
+            assertFalse(engine.useCustomPrimaryPhotonFluence);
+            logEntries = helper_captureLog(@() helper_setLegacyFluenceSwitch(engine,legacyValues{i}));
+            assertTrue(helper_logContains(logEntries,'DEP','useCustomPrimaryPhotonFluence'));
+            assertEqual(engine.bixelPrimaryFluence,expectedModes{i});
+            assertEqual(engine.useCustomPrimaryPhotonFluence,legacyValues{i});
+        end
+
+    function helper_setLegacyFluenceSwitch(engine,value)
+        engine.useCustomPrimaryPhotonFluence = value;
+
+    function test_bixelPrimaryFluenceTakesPrecedenceOverDeprecatedSwitch
+        pln = struct('radiationMode','photons','machine','Generic');
+        pln.propDoseCalc.engine = 'SVDPB';
+        pln.propDoseCalc.useCustomPrimaryPhotonFluence = true;
+        pln.propDoseCalc.bixelPrimaryFluence = 'weighted';
+        engine = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getEngineFromPln(pln);
+        assertEqual(engine.bixelPrimaryFluence,'weighted');
+
+    function test_bixelPrimaryFluenceRejectsUnknownMode
+        [ct, cst, pln, stf] = helper_centralRaySetup();
+        pln.propDoseCalc.bixelPrimaryFluence = 'custom';
+        assertExceptionThrown(@() matRad_calcDoseForward(ct, cst, stf, pln, 1), 'matRad:Error');
+
+    function test_bixelPrimaryFluenceChangesBixelDose
+        % With the (generic) machine's primary fluence, the bixel doses
+        % differ from the uniform ones. The test phantom is small, so its
+        % bixels lie close to the central axis, where the generic primary
+        % fluence is almost flat (changes below 0.1 %)
+        testData = load('photons_testData.mat');
+        pln = testData.pln;
+        pln.propDoseCalc.engine = 'SVDPB';
+        pln.propDoseCalc.bixelPrimaryFluence = 'uniform';
+        w = ones(sum([testData.stf(:).totalNumOfBixels]),1);
+        resultUniform = matRad_calcDoseForward(testData.ct, testData.cst, testData.stf, pln, w);
+        for mode = {'weighted','convolved'}
+            pln.propDoseCalc.bixelPrimaryFluence = mode{1};
+            result = matRad_calcDoseForward(testData.ct, testData.cst, testData.stf, pln, w);
+            assertTrue(max(abs(result.physicalDose(:) - resultUniform.physicalDose(:))) > 1e-4 * max(resultUniform.physicalDose(:)));
+        end
+
+    function test_dijRecordsPrimaryFluence
+        % The dij states how the primary fluence entered its columns
+        testData = load('photons_testData.mat');
+        pln = testData.pln;
+        pln.propDoseCalc.engine = 'SVDPB';
+        pln.propDoseCalc.enableDijSampling = false;
+        if isfield(pln.propDoseCalc,'bixelPrimaryFluence')
+            pln.propDoseCalc = rmfield(pln.propDoseCalc,'bixelPrimaryFluence');
+        end
+        dij = matRad_calcDoseInfluence(testData.ct, testData.cst, testData.stf, pln);
+        assertEqual(dij.primaryFluence,'weighted');
+
+        for mode = {'uniform','weighted','convolved'}
+            pln.propDoseCalc.bixelPrimaryFluence = mode{1};
+            dij = matRad_calcDoseInfluence(testData.ct, testData.cst, testData.stf, pln);
+            assertEqual(dij.primaryFluence,mode{1});
+        end
+
+    function test_fieldBasedDijRecordsConvolvedPrimaryFluence
+        % Field shapes always carry the primary fluence, whatever the bixel
+        % setting
+        [ct, cst, pln, stf] = helper_centralRaySetup();
+        [pln, stf] = helper_toFieldBased(pln, stf, ones(20));
+        pln.propDoseCalc.bixelPrimaryFluence = 'uniform';
+        dij = matRad_calcDoseInfluence(ct, cst, stf, pln);
+        assertEqual(dij.primaryFluence,'convolved');
 
     function restoreUserFolders = helper_addRampFluenceMachine()
         % Adds a temporary user folder with a photon machine whose primary
@@ -224,7 +341,7 @@ function test_suite = test_SVDPB
         matRad_cfg = MatRad_Config.instance();
         matRad_cfg.userfolders = userFolders;
 
-    function [dose,x] = helper_offAxisBixelDose(gantryAngle,rayPosBev,useCustomPrimaryFluence)
+    function [dose,x] = helper_offAxisBixelDose(gantryAngle,rayPosBev,bixelPrimaryFluence)
         % Dose of the single bixel at rayPosBev [mm] in a water cube whose
         % center is the isocenter, and the world x coordinate of each voxel
         ct = struct();
@@ -245,7 +362,7 @@ function test_suite = test_SVDPB
         pln.propStf.isoCenter = matRad_getIsoCenter(cst,ct,0);
         pln.propDoseCalc.engine = 'SVDPB';
         pln.propDoseCalc.enableDijSampling = false;
-        pln.propDoseCalc.useCustomPrimaryPhotonFluence = useCustomPrimaryFluence;
+        pln.propDoseCalc.bixelPrimaryFluence = bixelPrimaryFluence;
         pln.propDoseCalc.doseGrid.resolution = ct.resolution;
         pln.multScen = 'nomScen';
 

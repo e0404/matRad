@@ -234,7 +234,7 @@ classdef MatRad_Config < handle
             obj.defaults.propDoseCalc.ssdDensityThreshold = 0.05; % [rel.]
             obj.defaults.propDoseCalc.useGivenEqDensityCube = false; % Use the given density cube ct.cube and omit conversion from cubeHU.
             obj.defaults.propDoseCalc.ignoreOutsideDensities = false; % Ignore densities outside of cst contours
-            obj.defaults.propDoseCalc.useCustomPrimaryPhotonFluence = false; % Use a custom primary photon fluence
+            obj.defaults.propDoseCalc.bixelPrimaryFluence = 'weighted'; % Primary photon fluence in bixel-based dose calculation ('uniform', 'weighted' or 'convolved')
             obj.defaults.propDoseCalc.calcLET = true; % calculate LETs for particles
             obj.defaults.propDoseCalc.selectVoxelsInScenarios = 'all';
             obj.defaults.propDoseCalc.airOffsetCorrection = true;

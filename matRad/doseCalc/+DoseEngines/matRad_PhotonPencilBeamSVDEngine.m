@@ -33,7 +33,23 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
     end
 
     properties (SetAccess = public, GetAccess = public)
-        useCustomPrimaryPhotonFluence;  %boolean to control usage of the primary fluence during dose (influence matrix) computation
+        % How the machine's primary fluence enters bixel-based dose
+        % (influence matrix) calculation:
+        %   'weighted'  (default): the kernel is convolved once per beam
+        %               with a uniform bixel, and each bixel's dose is
+        %               scaled by the mean primary fluence across its
+        %               aperture. This gets the bixel's total fluence
+        %               right, but not the fluence gradient across it.
+        %   'uniform':  every bixel has a uniform unit fluence. The bixel
+        %               weights are then not machine weights: accounting
+        %               for the primary fluence (e.g. before sequencing) is
+        %               left to the user.
+        %   'convolved': the primary fluence across each bixel's aperture
+        %               is convolved with the kernel, which recomputes the
+        %               kernel interpolators for every ray (slower).
+        % Field-based dose calculation always convolves the primary
+        % fluence.
+        bixelPrimaryFluence;
         kernelCutOff;                   %cut off in [mm] of kernel values
         randomSeed = 0;                 %for bixel sampling
         intConvResolution = 0.5;        %resolution for kernel convolution [mm]
@@ -41,6 +57,16 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
         enableDijSampling = true;
         dijSampling;                    %struct with lateral dij sampling parameters
         ignoreInvalidValues = false;    %ignore negative, infinite or NaN values in bixel calculation
+    end
+
+    properties (Constant)
+        validBixelPrimaryFluence = {'uniform','weighted','convolved'}; %valid values of bixelPrimaryFluence
+    end
+
+    properties (Dependent, Hidden)
+        % Deprecated, use bixelPrimaryFluence. true corresponds to
+        % 'convolved', false to 'uniform'.
+        useCustomPrimaryPhotonFluence;
     end
 
     %Calculation variables
@@ -113,7 +139,7 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             %Assign defaults from Config
             matRad_cfg = MatRad_Config.instance();
-            this.useCustomPrimaryPhotonFluence  = matRad_cfg.defaults.propDoseCalc.useCustomPrimaryPhotonFluence;
+            this.bixelPrimaryFluence            = matRad_cfg.defaults.propDoseCalc.bixelPrimaryFluence;
             this.kernelCutOff                   = matRad_cfg.defaults.propDoseCalc.kernelCutOff;
 
             %dij sampling defaults
@@ -121,6 +147,52 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             this.dijSampling.latCutOff        = 20;
             this.dijSampling.type             = 'radius';
             this.dijSampling.deltaRadDepth    = 5;
+        end
+
+        function assignPropertiesFromPln(this,pln,warnWhenPropertyChanged)
+            % Translates the deprecated useCustomPrimaryPhotonFluence in
+            % pln.propDoseCalc to bixelPrimaryFluence before assigning the
+            % properties. A bixelPrimaryFluence given at the same time
+            % takes precedence.
+            if nargin < 3
+                warnWhenPropertyChanged = false;
+            end
+
+            if isfield(pln,'propDoseCalc') && isstruct(pln.propDoseCalc) && isfield(pln.propDoseCalc,'useCustomPrimaryPhotonFluence')
+                legacy = pln.propDoseCalc.useCustomPrimaryPhotonFluence;
+                pln.propDoseCalc = rmfield(pln.propDoseCalc,'useCustomPrimaryPhotonFluence');
+                this.warnDeprecatedFluenceSwitch();
+                if ~isfield(pln.propDoseCalc,'bixelPrimaryFluence')
+                    pln.propDoseCalc.bixelPrimaryFluence = this.legacyFluenceSwitchToMode(legacy);
+                end
+            end
+
+            assignPropertiesFromPln@DoseEngines.matRad_PencilBeamEngineAbstract(this,pln,warnWhenPropertyChanged);
+        end
+
+        function value = get.useCustomPrimaryPhotonFluence(this)
+            value = strcmp(this.bixelPrimaryFluence,'convolved');
+        end
+
+        function set.useCustomPrimaryPhotonFluence(this,value)
+            this.warnDeprecatedFluenceSwitch();
+            this.bixelPrimaryFluence = this.legacyFluenceSwitchToMode(value);
+        end
+    end
+
+    methods (Access = private)
+        function warnDeprecatedFluenceSwitch(this)
+            this.warnDeprecatedEngineProperty('useCustomPrimaryPhotonFluence', ...
+                'true corresponds to bixelPrimaryFluence = ''convolved'', false to ''uniform''. ', ...
+                'bixelPrimaryFluence');
+        end
+
+        function mode = legacyFluenceSwitchToMode(~,value)
+            if value
+                mode = 'convolved';
+            else
+                mode = 'uniform';
+            end
         end
     end
 
@@ -135,8 +207,22 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             % contains a number and not a string
             this.isFieldBasedDoseCalc = any(arrayfun(@(s) strcmp(num2str(s.bixelWidth),'field'),stf));
 
+            if ~ischar(this.bixelPrimaryFluence) || ~any(strcmp(this.bixelPrimaryFluence,this.validBixelPrimaryFluence))
+                matRad_cfg.dispError('Invalid bixelPrimaryFluence ''%s''! Use one of: ''%s''.', ...
+                    num2str(this.bixelPrimaryFluence), strjoin(this.validBixelPrimaryFluence,''', '''));
+            end
+
             %% Call Superclass init
             dij = initDoseCalc@DoseEngines.matRad_PencilBeamEngineAbstract(this,ct,cst,stf);
+
+            % Record how the primary fluence entered the columns of the
+            % dij. Field shapes always carry the primary fluence. With
+            % 'uniform', the bixel weights are not machine weights.
+            if this.isFieldBasedDoseCalc
+                dij.primaryFluence = 'convolved';
+            else
+                dij.primaryFluence = this.bixelPrimaryFluence;
+            end
 
             %% Validate some properties and machine file version
             %Check machine file version
@@ -260,12 +346,13 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
 
             % Check if we can precompute fluence and precompute kernel
-            % convolution if we use a uniform fluence
+            % convolution if we use a uniform fluence per bixel (also for
+            % 'weighted', which scales the uniform bixel afterwards)
             if ~this.isFieldBasedDoseCalc
                 % Create fluence matrix
                 this.Fpre = ones(floor(this.fieldWidth/this.intConvResolution),this.precision);
 
-                if ~this.useCustomPrimaryPhotonFluence
+                if ~this.convolvePerRay()
                     % gaussian convolution of field to model penumbra
                     this.Fpre = real(ifft2(fft2(this.Fpre,this.gaussConvSize,this.gaussConvSize).*fft2(this.gaussFilter,this.gaussConvSize,this.gaussConvSize)));
                 end
@@ -326,11 +413,12 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
                 this.kernelMxs{k} = this.intConvResolution^2 * interp1(kernelPos,kernel,sqrt(this.kernelX.^2+this.kernelZ.^2),'linear',0);
             end
 
-            % convolution here if no custom primary fluence and no field based dose calc
-            if ~isempty(this.Fpre) && ~this.useCustomPrimaryPhotonFluence && ~this.isFieldBasedDoseCalc
+            % convolution here if the bixel fluence is not convolved per
+            % ray and no field based dose calc
+            if ~isempty(this.Fpre) && ~this.convolvePerRay()
 
                 % Display console message.
-                matRad_cfg.dispInfo('\tUniform primary photon fluence -> pre-compute kernel convolution...\n');
+                matRad_cfg.dispInfo('\tUniform bixel fluence (bixelPrimaryFluence = ''%s'') -> pre-compute kernel convolution...\n',this.bixelPrimaryFluence);
 
                 % Get kernel interpolators
                 this.interpKernelCache = this.getKernelInterpolators(this.Fpre);
@@ -359,6 +447,12 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
                     currRay.isoLatDists(:,1),...
                     currRay.isoLatDists(:,2),...
                     this.ignoreInvalidValues);
+
+                % 'weighted' primary fluence: scale the uniform bixel by the
+                % mean primary fluence across its aperture
+                if isfield(currRay,'primaryFluenceWeight')
+                    bixel.physicalDose = bixel.physicalDose * currRay.primaryFluenceWeight;
+                end
 
                 % sample dose only for bixel based dose calculation
                 if this.enableDijSampling && ~this.isFieldBasedDoseCalc
@@ -513,8 +607,8 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             ray = initRay@DoseEngines.matRad_PencilBeamEngineAbstract(this,currBeam,j);
 
-            % convolution here if custom primary fluence OR field based dose calc
-            if this.useCustomPrimaryPhotonFluence || this.isFieldBasedDoseCalc
+            % convolution here if primary fluence convolved per ray OR field based dose calc
+            if this.convolvePerRay()
 
                 % overwrite field opening if necessary
                 if this.isFieldBasedDoseCalc
@@ -530,16 +624,8 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
                     F = this.Fpre;
                 end
 
-                % prepare primary fluence array
-                primaryFluence = this.machine.data.primaryFluence;
-                % F_X/F_Z are lateral offsets from the ray in the beam's
-                % eye view, so the distance to the central axis follows
-                % from the ray position in the beam's eye view
-                r     = sqrt( (this.F_X + ray.rayPos_bev(1)).^2 + (this.F_Z + ray.rayPos_bev(3)).^2 );
-                Psi   = interp1(primaryFluence(:,1)',primaryFluence(:,2)',r,'linear',0);
-
                 % apply the primary fluence to the field
-                Fx = F .* Psi;
+                Fx = F .* this.getRayPrimaryFluence(ray);
 
                 % convolve with the gaussian
                 Fx = real( ifft2(fft2(Fx,this.gaussConvSize,this.gaussConvSize).* fft2(this.gaussFilter,this.gaussConvSize,this.gaussConvSize)) );
@@ -549,9 +635,31 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             else
                 ray.interpKernels = this.interpKernelCache;
+
+                if strcmp(this.bixelPrimaryFluence,'weighted')
+                    % The mean over the bixel aperture keeps the bixel's
+                    % total fluence equal to the one of 'convolved'
+                    Psi = this.getRayPrimaryFluence(ray);
+                    ray.primaryFluenceWeight = mean(Psi(:));
+                end
             end
+        end
 
+        function convolve = convolvePerRay(this)
+            % Whether the fluence is convolved with the kernel for each ray
+            % (field based dose calculation or bixelPrimaryFluence =
+            % 'convolved') instead of once per beam
+            convolve = this.isFieldBasedDoseCalc || strcmp(this.bixelPrimaryFluence,'convolved');
+        end
 
+        function Psi = getRayPrimaryFluence(this,ray)
+            % Primary fluence of the machine on the fluence grid of a ray.
+            % F_X/F_Z are lateral offsets from the ray in the beam's eye
+            % view, so the distance to the central axis follows from the
+            % ray position in the beam's eye view
+            primaryFluence = this.machine.data.primaryFluence;
+            r   = sqrt( (this.F_X + ray.rayPos_bev(1)).^2 + (this.F_Z + ray.rayPos_bev(3)).^2 );
+            Psi = interp1(primaryFluence(:,1)',primaryFluence(:,2)',r,'linear',0);
         end
     end
 

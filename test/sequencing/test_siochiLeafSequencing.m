@@ -80,3 +80,16 @@ resultGUI_old = matRad_sequencing(resultGUI, stf, dij, pln); % deprecated order
 assertEqual(fieldnames(resultGUI_new), fieldnames(resultGUI_old));
 assertElementsAlmostEqual(resultGUI_new.w, resultGUI_old.w);
 assertElementsAlmostEqual(resultGUI_new.physicalDose, resultGUI_old.physicalDose);
+
+function test_warns_for_uniform_primary_fluence_dij
+% A dij without the primary fluence has no machine weights to sequence
+[resultGUI, stf, dij, pln] = helper_getTestData();
+
+dij.primaryFluence = 'weighted';
+logEntries = helper_captureLog(@() matRad_sequencing(resultGUI, stf, pln, dij));
+assertFalse(helper_logContains(logEntries, 'WARNING', 'uniform primary fluence'));
+
+dij.primaryFluence = 'uniform';
+[logEntries, resultGUI_sequenced] = helper_captureLog(@() matRad_sequencing(resultGUI, stf, pln, dij));
+assertTrue(helper_logContains(logEntries, 'WARNING', 'uniform primary fluence'));
+assertTrue(isstruct(resultGUI_sequenced.sequencing));

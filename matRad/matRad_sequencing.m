@@ -94,6 +94,12 @@ if strcmp(pln.radiationMode, 'photons')
                               'Use ''siochi'' for VMAT plans.'], sequencer.shortName);
     end
 
+    if ~isempty(dij) && isfield(dij, 'primaryFluence') && strcmp(dij.primaryFluence, 'uniform')
+        matRad_cfg.dispWarning(['The dij was computed with a uniform primary fluence (bixelPrimaryFluence = ''uniform''): ' ...
+                                'its weights are not machine weights, so the sequence delivers them without the machine''s ' ...
+                                'primary fluence profile. Compute the dij with ''weighted'' or ''convolved'' for a deliverable sequence.']);
+    end
+
     sequence = sequencer.sequence(resultGUI.w, stf);
     if ~isempty(dij)
         % merge the computed dose cubes into resultGUI instead of overwriting
