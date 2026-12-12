@@ -22,6 +22,8 @@ function [classList] = matRad_identifyClassesByConstantProperties(metaClasses,pr
 %       - additionalPropertyNames: The values of the additional properties for each class.
 %       - className: The names of the identified classes.
 %       - handle: The constructor handles of the identified classes.
+%         On Octave these are anonymous feval wrappers; use className to
+%         identify the class rather than inspecting the handle text.
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
@@ -65,7 +67,18 @@ end
 
 % Get the names of the identified classes and their constructor handles
 classNameList = cellfun(@(mc) mc.Name,metaClasses,'UniformOutput',false); 
-constructorHandleList = cellfun(@(namestr) str2func(namestr),classNameList,'UniformOutput',false); 
+% Octave constructor handles can break private/protected dot-method access
+% in non-package classes, even with direct str2func calls. Defer lookup with
+% feval instead; class names come from the validated meta.class objects.
+constructorHandleList = cell(size(classNameList));
+for classIx = 1:numel(classNameList)
+    className = classNameList{classIx};
+    if matRad_cfg.isOctave
+        constructorHandleList{classIx} = @(varargin) feval(className, varargin{:});
+    else
+        constructorHandleList{classIx} = str2func(className);
+    end
+end
 
 % Create a default sort pattern
 sortPattern = 1:numel(primaryPropertyValueList); 

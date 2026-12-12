@@ -70,6 +70,16 @@ for i = 1:numel(stf)
     assertTrue(stf(i).arc.doseAngleBordersDiff > 0);
 end
 
+function test_vmatGenerationAfterDiscovery
+% Keep the discovered handles alive while exercising protected dot calls.
+pln = helper_vmatPln(15, 30, 45, [0, 90]);
+p = load('photons_testData.mat', 'ct', 'cst');
+available = matRad_StfGeneratorBase.getAvailableGenerators();
+assertTrue(any(strcmp({available.shortName}, 'PhotonVMAT')));
+generator = matRad_StfGeneratorPhotonVMAT(pln);
+stf = generator.generate(p.ct, p.cst);
+helper_assertGeometryInvariants(stf, 15, 30, 45, 3);
+
 function test_vmatGeometryInvariantsAcrossConfigurations
 cfgs = [15 30 45; 15 30 90; 4 8 32; 5 10 70; 30 60 180];
 for r = 1:size(cfgs, 1)
