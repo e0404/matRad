@@ -262,6 +262,76 @@ function test_suite = test_SVDPB
         dose = resultGUI.physicalDose;
         x = (xx - 26)*ct.resolution.x;
 
+    function test_kernelMatrixUnchangedAtTabulationSpacing
+        % On a grid with the kernel tabulation spacing, the central disc
+        % weight equals sampling the tabulated kernel directly
+        machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
+        kernelPos = machine.data.kernelPos;
+        res = kernelPos(2) - kernelPos(1);
+        [X, Z] = meshgrid((-40:40) * res);
+        for k = 1:3
+            kernel = machine.data.kernel(1).(sprintf('kernel%d', k));
+            kernelMx = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getKernelMatrix(kernelPos, kernel, X, Z, res);
+            sampled = res^2 * interp1(kernelPos, kernel, sqrt(X.^2 + Z.^2), 'linear', 0);
+            assertElementsAlmostEqual(kernelMx, sampled, 'absolute', 1e-12);
+        end
+
+    function test_kernelMatrixIntegralResolutionInvariant
+        % The first kernel entry is the integral over the central disc, so
+        % the kernel integral must not depend on the convolution resolution
+        machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
+        kernelPos = machine.data.kernelPos;
+        resolutions = [0.1 0.25 0.5 1];
+        integral = zeros(3, numel(resolutions));
+        for k = 1:3
+            kernel = machine.data.kernel(1).(sprintf('kernel%d', k));
+            for i = 1:numel(resolutions)
+                res = resolutions(i);
+                lim = ceil(kernelPos(end) / res);
+                [X, Z] = meshgrid((-lim:lim) * res);
+                kernelMx = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getKernelMatrix(kernelPos, kernel, X, Z, res);
+                integral(k, i) = sum(kernelMx(:));
+            end
+        end
+        % Compared to the integral at the tabulation spacing (0.5 mm), within
+        % 1 % of the dominating kernel 1
+        tolerance = 1e-2 * abs(integral(1, 3));
+        assertElementsAlmostEqual(integral, repmat(integral(:, 3), 1, numel(resolutions)), 'absolute', tolerance);
+
+    function test_openFieldDoseResolutionInvariant
+        % The central axis dose of an open field must not depend on the
+        % convolution resolution (it grew by a factor of about 3 at 1 mm)
+        ct = struct();
+        ct.cubeDim = [31 31 31];
+        ct.resolution = struct('x', 2, 'y', 2, 'z', 2);
+        ct.cubeHU = {zeros(ct.cubeDim)};
+        ct.numOfCtScen = 1;
+        [yy, xx, zz] = ndgrid(1:ct.cubeDim(1), 1:ct.cubeDim(2), 1:ct.cubeDim(3));
+        isTarget = abs(xx - 16) <= 5 & abs(zz - 16) <= 5 & abs(yy - 16) <= 1;
+        cst = {0, 'Body', 'OAR', {(1:prod(ct.cubeDim))'}, struct('Priority', 2), []; ...
+               1, 'Target', 'TARGET', {find(isTarget)}, struct('Priority', 1), []};
+
+        pln = struct('radiationMode', 'photons', 'machine', 'Generic', 'numOfFractions', 1);
+        pln.propStf.gantryAngles = 0;
+        pln.propStf.couchAngles = 0;
+        pln.propStf.bixelWidth = 5;
+        pln.propStf.addMargin = false;
+        pln.propStf.isoCenter = matRad_getIsoCenter(cst, ct, 0);
+        pln.propDoseCalc.engine = 'SVDPB';
+        pln.propDoseCalc.enableDijSampling = false;
+        pln.propDoseCalc.doseGrid.resolution = ct.resolution;
+        pln.multScen = 'nomScen';
+        stf = matRad_generateStf(ct, cst, pln);
+
+        resolutions = [0.25 0.5 1];
+        axisDose = zeros(size(resolutions));
+        for i = 1:numel(resolutions)
+            pln.propDoseCalc.intConvResolution = resolutions(i);
+            resultGUI = matRad_calcDoseForward(ct, cst, stf, pln, ones(stf.totalNumOfBixels, 1));
+            axisDose(i) = resultGUI.physicalDose(16, 16, 16);
+        end
+        assertElementsAlmostEqual(axisDose, axisDose(2) * ones(size(axisDose)), 'relative', 1e-2);
+
     function test_nonSupportedSettings
         % Radiation mode other than photons not implemented
         testData = load('protons_testData.mat');
