@@ -1,9 +1,9 @@
 %Set up a phantom
 builder = matRad_PhantomBuilder([51, 51, 51],[2 2 2],1);
 
-builder.addBoxOAR('PHANTOM', [100 102 100], 'HU', 0, 'objective',DoseObjectives.matRad_SquaredOverdosing(1,0.5));
-builder.addBoxOAR('CALIB_POINT', [1 1 1], 'offset', [0 -1 0], 'HU', 0, 'objective',DoseObjectives.matRad_SquaredOverdosing(10,0.5));
-builder.addBoxTarget('TARGET_FIELD',[25 1 25], 'offset', [0 25 0], 'HU', 0, 'objective',DoseObjectives.matRad_SquaredDeviation(100,1.0));
+builder.addBoxOAR('PHANTOM', [100 102 100], 'HU', 0, 'objectives',DoseObjectives.matRad_SquaredOverdosing(1,0.5));
+builder.addBoxOAR('CALIB_POINT', [1 1 1], 'offset', [0 -1 0], 'HU', 0, 'objectives',DoseObjectives.matRad_SquaredOverdosing(10,0.5));
+builder.addBoxTarget('TARGET_FIELD',[25 1 25], 'offset', [0 25 0], 'HU', 0, 'objectives',DoseObjectives.matRad_SquaredDeviation(100,1.0));
 
 [ct, cst] = builder.getctcst();
 
@@ -19,7 +19,6 @@ pln.propStf.addMargin = 0;
 pln.propStf.isoCenter = matRad_getIsoCenter(cst,ct) - [0 1 0];
 pln.propDoseCalc.doseGrid.resolution = ct.resolution;
 pln.propDoseCalc.intConvResolution = 0.5;
-pln.propDoseCalc.bixelPrimaryFluence = 'uniform';
 stf = matRad_generateStf(ct,cst,pln);
 
 %% Compute Dose for open field
@@ -39,7 +38,7 @@ rayPos_bev = vertcat(stf.ray.rayPos_bev);
 centralRayIx = find(all(rayPos_bev == [0 0 0],2));
 
 ssd = stf.ray(centralRayIx).SSD;
-fprintf('Calibration dose at 50 mm depth in water with SSD = %f cm: %f (should be 1.0).\n', ssd, calibDose);
+fprintf('Calibration dose at 50 mm depth in water with SSD = %f mm: %f (should be 1.0).\n', ssd, calibDose);
 
 figure; plot(radDepth,dose);
 
