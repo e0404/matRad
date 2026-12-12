@@ -70,3 +70,9 @@ Each kernel struct contains the field ``SSD`` to tell the corresponding SSD for 
 Further fields enumerate the kernels, i.e.: ``kernel1``, ``kernel2``, ``kernel3``, etc. 
 Each kernel is tabulated at the positions given in ``machine.data.kernelPos`` and has been fitted to the measured data.
 Number of kernels must match the length of ``machine.data.betas``.
+
+The kernels are densities in 1/mm^2 (version 2), except for the first entry if ``machine.data.kernelPos`` starts at 0: the kernel fit lumps the
+whole central disc of radius ``kernelPos(2)`` into this entry, so it holds the kernel integrated over the disc, divided by ``kernelPos(2)^2``.
+The SVD pencil beam engine puts this weight on the central pixel of the convolution grid, whatever ``intConvResolution``, and uses no
+other kernel value inside the disc. On a convolution grid with the tabulation spacing (0.5 mm for ``photons_Generic.mat``), this equals
+sampling the tabulated kernel directly.
