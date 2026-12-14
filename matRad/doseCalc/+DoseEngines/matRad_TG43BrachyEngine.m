@@ -411,6 +411,44 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
     end
 
     methods (Static)
+
+        function [available, msg] = isAvailable(pln, machine)
+            % see superclass for information
+            %
+            % The machine needs the TG43 consensus data of the radial dose
+            % function and the anisotropy data of the 1D (anisotropy factor)
+            % or the 2D (anisotropy function) formalism.
+
+            msg = [];
+            available = false;
+
+            if nargin < 2
+                machine = matRad_loadMachine(pln);
+            end
+
+            % check basic fields and modality
+            try
+                checkBasic = isfield(machine, 'meta') && isfield(machine, 'data');
+                checkModality = any(strcmp(DoseEngines.matRad_TG43BrachyEngine.possibleRadiationModes, machine.meta.radiationMode));
+                if ~(checkBasic && checkModality)
+                    return
+                end
+            catch
+                msg = 'Your machine file is invalid and does not contain the basic field (meta/data/radiationMode)!';
+                return
+            end
+
+            % basic check for information (does not check data integrity & subfields etc.)
+            checkRadial = all(isfield(machine.data, {'lambda', 'RadialDoseDistance', 'RadialDoseValue', 'ActiveSourceLength'}));
+            check1D = all(isfield(machine.data, {'AnisotropyFactorRadialDistance', 'AnisotropyFactorValue'}));
+            check2D = all(isfield(machine.data, {'AnisotropyRadialDistances', 'AnisotropyPolarAngles', 'AnisotropyFunctionValue'}));
+
+            available = checkRadial && (check1D || check2D);
+            if ~available
+                msg = 'Your machine file does not contain the TG43 radial dose and anisotropy data!';
+            end
+        end
+
         function PhiAn = anisotropyFactor1D(r,PhiAnTab, L)
             %   anisotropy function interpolates tabulated data
             %   using fifth order polynomial and approximates small and large distances

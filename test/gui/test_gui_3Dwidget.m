@@ -57,4 +57,18 @@ function test_3Dwidget_constructWithData
     evalin('base','clear ct cst pln');
     
 
+function test_brachyPlan3D
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_3DWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+h.plotPlan = true;
+h.plot3D();
+% seeds are drawn in cube coordinates
+seeds = findobj(h.handles.axesFig, 'Type', 'line', 'Marker', '.');
+assertEqual(numel(seeds), 1);
+stf = evalin('base', 'stf');
+assertEqual(numel(get(seeds, 'XData')), stf.totalNumOfBixels);
+
 %TODO: Test Buttons / visibility depending on data

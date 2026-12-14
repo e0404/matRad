@@ -155,4 +155,112 @@ function test_PlanWidget_tissuetable
         
 
 
+function helper_runCallback(hObject)
+cb = get(hObject, 'Callback');
+cb(hObject, []);
+
+function helper_switchRadMode(h, radMode)
+% select the modality and run the update the matRadGUI would trigger
+% through the workspaceChanged event
+modes = get(h.handles.popupRadMode, 'String');
+set(h.handles.popupRadMode, 'Value', find(strcmp(modes, radMode)));
+helper_runCallback(h.handles.popupRadMode);
+h.update();
+
+function test_planWidgetBrachyLayout
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+% geometry fields are reused for the needle geometry
+assertEqual(get(h.handles.txtBixelWidth, 'String'), 'template grid in [mm]');
+assertEqual(get(h.handles.txtGantryAngle, 'String'), 'seed distance in [mm]');
+assertEqual(get(h.handles.txtCouchAngle, 'String'), '# seeds per needle');
+assertEqual(get(h.handles.editBixelWidth, 'String'), '5');
+assertEqual(get(h.handles.editGantryAngle, 'String'), '5');
+assertEqual(get(h.handles.editCouchAngle, 'String'), '3');
+
+% no isocenter, physical dose only, no sequencing / DAO
+assertEqual(get(h.handles.editIsoCenter, 'String'), '-');
+assertEqual(get(h.handles.editIsoCenter, 'Enable'), 'off');
+assertEqual(get(h.handles.checkIsoCenter, 'Enable'), 'off');
+quantities = get(h.handles.popMenuQuantityOpt, 'String');
+assertEqual(quantities{get(h.handles.popMenuQuantityOpt, 'Value')}, 'physicalDose');
+assertEqual(get(h.handles.popMenuQuantityOpt, 'Enable'), 'off');
+assertEqual(get(h.handles.popMenuMultScen, 'Enable'), 'off');
+assertEqual(get(h.handles.btnRunSequencing, 'Enable'), 'off');
+assertEqual(get(h.handles.btnRunDAO, 'Enable'), 'off');
+assertEqual(get(h.handles.radiobutton3Dconf, 'Enable'), 'off');
+
+function test_planWidgetBrachyEditNeedleGeometry
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+set(h.handles.editGantryAngle, 'String', '8');
+helper_runCallback(h.handles.editGantryAngle);
+set(h.handles.editCouchAngle, 'String', '4');
+helper_runCallback(h.handles.editCouchAngle);
+
+pln = evalin('base', 'pln');
+assertEqual(pln.radiationMode, 'brachy');
+assertEqual(pln.propStf.needle.seedDistance, 8);
+assertEqual(pln.propStf.needle.seedsNo, 4);
+assertEqual(pln.propStf.template.type, 'checkerboard');
+assertFalse(isfield(pln.propStf, 'gantryAngles'));
+assertFalse(isfield(pln.propStf, 'couchAngles'));
+assertFalse(isfield(pln.propStf, 'isoCenter'));
+assertEqual(pln.propOpt.quantityOpt, 'physicalDose');
+assertFalse(pln.propOpt.conf3D);
+
+function test_planWidgetBrachyDefaultTemplate
+% a pln without template type gets the checkerboard template
+evalin('base', 'load brachy_testData.mat');
+evalin('base', 'pln.propStf = rmfield(pln.propStf, ''template'');');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+helper_runCallback(h.handles.editBixelWidth);
+pln = evalin('base', 'pln');
+assertEqual(pln.propStf.template.type, 'checkerboard');
+
+function test_planWidgetSwitchBrachyAndPhotons
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+matRad_cfg = MatRad_Config.instance();
+
+% brachy -> photons: beam geometry is restored
+helper_switchRadMode(h, 'photons');
+
+assertEqual(get(h.handles.txtBixelWidth, 'String'), 'bixel width in [mm]');
+assertEqual(get(h.handles.editBixelWidth, 'String'), num2str(matRad_cfg.defaults.propStf.bixelWidth));
+assertEqual(get(h.handles.editGantryAngle, 'String'), '0');
+assertEqual(get(h.handles.editCouchAngle, 'String'), '0');
+assertEqual(get(h.handles.editFraction, 'String'), '30');
+assertEqual(get(h.handles.checkIsoCenter, 'Enable'), 'on');
+pln = evalin('base', 'pln');
+assertEqual(pln.radiationMode, 'photons');
+assertFalse(isfield(pln.propStf, 'needle'));
+assertFalse(isfield(pln.propStf, 'template'));
+assertEqual(pln.propStf.gantryAngles, 0);
+
+% photons -> brachy: needle geometry defaults
+brachyDefaults = matRad_StfGeneratorBrachy();
+helper_switchRadMode(h, 'brachy');
+
+assertEqual(get(h.handles.txtBixelWidth, 'String'), 'template grid in [mm]');
+assertEqual(get(h.handles.editBixelWidth, 'String'), num2str(brachyDefaults.bixelWidth));
+assertEqual(get(h.handles.editGantryAngle, 'String'), num2str(brachyDefaults.needle.seedDistance));
+assertEqual(get(h.handles.editCouchAngle, 'String'), num2str(brachyDefaults.needle.seedsNo));
+assertEqual(get(h.handles.editFraction, 'String'), '1');
+pln = evalin('base', 'pln');
+assertEqual(pln.radiationMode, 'brachy');
+assertEqual(pln.propStf.needle.seedDistance, brachyDefaults.needle.seedDistance);
+assertFalse(isfield(pln.propStf, 'gantryAngles'));
+
 %TODO: Test Buttons

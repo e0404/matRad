@@ -53,4 +53,35 @@ function test_visualizationWidget_constructWithData
     evalin('base','clear ct cst pln');
     delete(h);    
 
+function test_visualizationWidgetRecenterWithoutIsoCenter
+% recentering without data (no isocenter) must not fail or move the slice
+vis = matRad_VisualizationWidget();
+cleanVis = onCleanup(@() delete(vis));
+viewer = matRad_ViewingWidget();
+cleanViewer = onCleanup(@() delete(viewer));
+vis.viewingWidgetHandle = viewer;
+
+assertTrue(isempty(viewer.vIsoCenter));
+oldSlice = viewer.slice;
+cb = get(vis.handles.btnRecenter, 'Callback');
+cb(vis.handles.btnRecenter, []);
+assertEqual(viewer.slice, oldSlice);
+
+function test_visualizationWidgetRecenterBrachy
+% brachytherapy has no isocenter: recentering uses the target center
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+vis = matRad_VisualizationWidget();
+cleanVis = onCleanup(@() delete(vis));
+viewer = matRad_ViewingWidget();
+cleanViewer = onCleanup(@() delete(viewer));
+vis.viewingWidgetHandle = viewer;
+
+viewer.plane = 3;
+viewer.slice = 1;
+cb = get(vis.handles.btnRecenter, 'Callback');
+cb(vis.handles.btnRecenter, []);
+assertEqual(viewer.slice, viewer.vIsoCenter(3));
+assertFalse(viewer.slice == 1);
+
 %TODO: Test Buttons / visibility depending on data

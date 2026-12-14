@@ -51,4 +51,39 @@ function test_workflowWidget_constructWithData
     evalin('base','clear ct cst pln');
     delete(h);    
 
+function test_workflowWidgetRecalcBrachy
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+resultGUI = evalin('base', 'resultGUI');
+refDose = resultGUI.physicalDose;
+resultGUI.physicalDose = zeros(size(refDose));
+assignin('base', 'resultGUI', resultGUI);
+
+h = matRad_WorkflowWidget();
+cleanWidget = onCleanup(@() delete(h));
+cb = get(h.handles.pushbutton_recalc, 'Callback');
+cb(h.handles.pushbutton_recalc, []);
+
+resultGUI = evalin('base', 'resultGUI');
+assertElementsAlmostEqual(resultGUI.physicalDose, refDose, 'relative', 1e-6);
+
+function test_workflowWidgetRecalcPhotons
+% the isocenter of the pln is transferred to the stf before recalculation
+evalin('base', 'load photons_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+% one isocenter per beam, as the plan widget sets it up
+evalin('base', 'pln.propStf.isoCenter = repmat(pln.propStf.isoCenter(1, :), numel(pln.propStf.gantryAngles), 1);');
+resultGUI = evalin('base', 'resultGUI');
+refDose = resultGUI.physicalDose;
+resultGUI.physicalDose = zeros(size(refDose));
+assignin('base', 'resultGUI', resultGUI);
+
+h = matRad_WorkflowWidget();
+cleanWidget = onCleanup(@() delete(h));
+cb = get(h.handles.pushbutton_recalc, 'Callback');
+cb(h.handles.pushbutton_recalc, []);
+
+resultGUI = evalin('base', 'resultGUI');
+assertTrue(any(resultGUI.physicalDose(:) > 0));
+
 %TODO: Test Buttons / visibility depending on data

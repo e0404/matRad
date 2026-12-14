@@ -109,4 +109,92 @@ function test_ViewingWidget_constructWithHeliumPln
     evalin('base','clear ct cst pln stf dij resultGUI');
     delete(h);
 
+function test_viewingWidgetBrachyPlanOverlay
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+ct = evalin('base', 'ct');
+cst = evalin('base', 'cst');
+
+% no isocenter: recentering uses the target center
+assertFalse(h.plotIsoCenter);
+assertEqual(h.vIsoCenter, h.getTargetCenterIndex(ct, cst));
+
+% needles / seeds in an axial slice containing seeds
+stf = evalin('base', 'stf');
+seedVox = matRad_world2cubeIndex([stf.seedPoints.x(1) stf.seedPoints.y(1) stf.seedPoints.z(1)], ct);
+h.plane = 3;
+h.slice = seedVox(3);
+h.plotPlan = true;
+h.UpdatePlot();
+seeds = findobj(h.handles.axesFig, 'Type', 'line', 'Marker', '.');
+assertFalse(isempty(seeds));
+
+function test_viewingWidgetBrachyProfileNote
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+h.typeOfPlot = 2;
+h.UpdatePlot();
+texts = findall(h.handles.axesFig, 'Type', 'text');
+isNote = arrayfun(@(t) any(~cellfun(@isempty, strfind(cellstr(get(t, 'String')), 'not available for brachytherapy'))), texts);
+assertEqual(sum(isNote), 1);
+
+function test_viewingWidgetBrachyWithoutPln
+% ct and cst only: still recenters on the target
+load brachy_testData.mat ct cst;
+assignin('base', 'ct', ct);
+assignin('base', 'cst', cst);
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst'));
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+assertFalse(h.plotIsoCenter);
+assertEqual(h.vIsoCenter, h.getTargetCenterIndex(ct, cst));
+
+function test_viewingWidgetBrachyHelpers
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+brachyPln.radiationMode = 'brachy';
+photonPln.radiationMode = 'photons';
+photonPln.propStf.isoCenter = [0 0 0];
+
+assertTrue(h.isBrachyPln(brachyPln));
+assertFalse(h.isBrachyPln(photonPln));
+assertFalse(h.isBrachyPln([]));
+assertTrue(h.plnHasIsoCenter(photonPln));
+assertFalse(h.plnHasIsoCenter(brachyPln));
+assertFalse(h.plnHasIsoCenter([]));
+
+h.typeOfPlot = 1;
+assertEqual(h.getProfileMode(true, true), 'none');
+h.typeOfPlot = 2;
+assertEqual(h.getProfileMode(false, false), 'none');
+assertEqual(h.getProfileMode(true, true), 'brachy');
+assertEqual(h.getProfileMode(false, true), 'beam');
+
+function test_viewingWidgetTargetCenterFallback
+% without a target, the cube center is used
+load brachy_testData.mat ct cst;
+cst(:, 3) = {'OAR'};
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+assertEqual(h.getTargetCenterIndex(ct, cst), round(ct.cubeDim ./ 2));
+
+function test_viewingWidgetPhotonPlanOverlay
+% external beam plans show the projected gantry angles
+evalin('base', 'load photons_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_ViewingWidget();
+cleanWidget = onCleanup(@() delete(h));
+nBefore = numel(findall(h.handles.axesFig, 'Type', 'line'));
+h.plotPlan = true;
+h.UpdatePlot();
+assertTrue(numel(findall(h.handles.axesFig, 'Type', 'line')) > nBefore);
+
 %TODO: Test Buttons / visibility depending on data

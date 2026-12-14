@@ -70,6 +70,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - `matRad_identifyClassesByConstantProperties` uses deferred `feval` constructor wrappers on Octave, avoiding a constructor-handle bug that prevents discovered non-package classes from calling their own private or protected methods with dot syntax (including `matRad_StfGeneratorPhotonVMAT.setupArcAngles`)
 - `matRad_PhotonPencilBeamSVDEngine`: the absolute dose depended on the kernel convolution resolution `intConvResolution`. The first entry of the tabulated kernels is the kernel integrated over the central disc of radius `kernelPos(2)` (0.5 mm), as written by the kernel fit, but it was sampled like a density, so it scaled with `intConvResolution^2`: open field doses were about 3 % higher at 0.25 mm and about 3 times higher at 1 mm than at the default 0.5 mm. The central disc is now added as a fixed weight on the central pixel (new static method `getKernelMatrix`), which leaves doses at 0.5 mm unchanged and keeps them within 1 % at 0.25 and 1 mm (`test_kernelMatrixIntegralResolutionInvariant`, `test_openFieldDoseResolutionInvariant`)
+- `matRad_TG43BrachyEngine` did not implement the static `isAvailable` check, so calling it raised the abstract base class error and engine discovery fell back to matching the radiation mode only; it now checks the brachy machine for the TG43 radial dose and 1D or 2D anisotropy data
 
 ### Changed
 
