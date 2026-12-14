@@ -321,9 +321,7 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             for k = 1:length(useKernels)
                 kernel = this.machine.data.kernel(currSSDix).(useKernels{k});
-                %Kernel has units 1/mm^2, needs to be scaled with the
-                %convolution resolution to obtain correct normalization
-                this.kernelMxs{k} = this.intConvResolution^2 * interp1(kernelPos,kernel,sqrt(this.kernelX.^2+this.kernelZ.^2),'linear',0);
+                this.kernelMxs{k} = this.getKernelMatrix(kernelPos, kernel, this.kernelX, this.kernelZ, this.intConvResolution);
             end
 
             % convolution here if no custom primary fluence and no field based dose calc
@@ -526,6 +524,46 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             checkOptional = isfield(machine.data,'penumbraFWHMatIso');
             if checkOptional
                 msg = 'No penumbra given, generic value will be used!';
+            end
+        end
+
+
+        function kernelMx = getKernelMatrix(kernelPos, kernel, kernelX, kernelZ, convResolution)
+            % Kernel sampled on the convolution grid, normalized for the
+            % convolution integral (dimensionless)
+            %
+            % call:
+            %   kernelMx = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getKernelMatrix(kernelPos,kernel,kernelX,kernelZ,convResolution)
+            %
+            % input:
+            %   kernelPos:      radial positions of the tabulated kernel [mm]
+            %   kernel:         tabulated kernel [1/mm^2]
+            %   kernelX:        lateral X positions of the convolution grid [mm]
+            %   kernelZ:        lateral Z positions of the convolution grid [mm]
+            %   convResolution: resolution of the convolution grid [mm]
+            %
+            % output:
+            %   kernelMx:       kernel matrix on the convolution grid
+            %
+            % The kernel [1/mm^2] is scaled with convResolution^2 [mm^2]
+            % for the convolution integral. If the kernel is tabulated from
+            % r = 0, its first entry is not a density but the kernel
+            % integrated over the central disc of radius kernelPos(2),
+            % divided by kernelPos(2)^2 (the convention of the kernel fit,
+            % which lumps the disc into one pixel of the tabulation grid).
+            % This weight is put on the central pixel whatever the
+            % convolution resolution, and the kernel is zero elsewhere in
+            % the disc. On a grid with the tabulation spacing, this equals
+            % sampling the kernel directly.
+
+            r = sqrt(kernelX.^2 + kernelZ.^2);
+            kernelMx = convResolution^2 * interp1(kernelPos, kernel, r, 'linear', 0);
+
+            if numel(kernelPos) > 1 && kernelPos(1) == 0
+                discRadius = kernelPos(2);
+                [~, centerIx] = min(r(:));
+                kernelMx(r < discRadius) = 0;
+                kernelMx(centerIx) = discRadius^2 * kernel(1);
             end
         end
 
