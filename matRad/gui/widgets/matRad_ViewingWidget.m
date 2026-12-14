@@ -1273,7 +1273,9 @@ classdef matRad_ViewingWidget < matRad_Widget
             set(axesHandle,'Color',matRad_cfg.gui.elementColor,'XColor',matRad_cfg.gui.textColor,'YColor',matRad_cfg.gui.textColor);
             text(axesHandle,0.5,0.5,'Profile plot along the beam axis is not available for brachytherapy',...
                 'Units','normalized','HorizontalAlignment','center','Color',matRad_cfg.gui.textColor);
-            l = legend(axesHandle,'off');
+            % the axes were just reset, so there is no legend; legend(...,'off')
+            % would throw on Octave for axes without plot objects
+            l = [];
         end
 
         % Voxel index [row col slice] of the target center of gravity, used

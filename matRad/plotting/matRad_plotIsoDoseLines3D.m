@@ -88,6 +88,15 @@ slices{plane} = coords{plane}(sliceIndices);
 %% Plotting
 %Check if precomputed contours where passed, if not, calculate it on the
 %fly
+if isempty(isoContours) && matRad_cfg.isOctave
+    % contourslice is not available in Octave, use precomputed contours instead.
+    % Without iso levels there is no automatic level selection, so plot nothing
+    if isempty(isoLevels)
+        return;
+    end
+    isoContours = matRad_computeIsoDoseContours(doseCube,isoLevels);
+end
+
 if isempty(isoContours)
     
     [xMesh,yMesh,zMesh] = meshgrid(coords{1},coords{2},coords{3});
@@ -140,7 +149,7 @@ else
                 end
                
                 %We render the isodose lines transparent by adding a fourth color value (undocumented)
-                if verLessThan('matlab','8.5')
+                if matRad_cfg.isOctave || verLessThan('matlab','8.5')
                     isoLineHandles(end+1) = line(isoLine3Dx,isoLine3Dy,isoLine3Dz,'Color',[color        ],'Parent',axesHandle,varargin{:});
                 else
                     isoLineHandles(end+1) = line(isoLine3Dx,isoLine3Dy,isoLine3Dz,'Color',[color opacity],'Parent',axesHandle,varargin{:});

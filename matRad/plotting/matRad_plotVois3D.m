@@ -69,7 +69,9 @@ numVois = size(cst,1);
 patches = cell(0);
 
 for voiIx = 1:numVois
-    if selection(voiIx) && ~strcmp(cst{voiIx,3},'IGNORED')
+    % skip degenerate surfaces (e.g. very small VOIs reduced to no faces),
+    % which Octave's patch cannot draw
+    if selection(voiIx) && ~strcmp(cst{voiIx,3},'IGNORED') && ~isempty(cst{voiIx,8}{1}.faces)
         patches{voiIx} = patch(cst{voiIx,8}{1},'VertexNormals',cst{voiIx,8}{2},'FaceColor',voiColors(voiIx,:),'EdgeColor','none','FaceAlpha',0.4,'Parent',axesHandle);
     end
 end

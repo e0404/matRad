@@ -31,7 +31,14 @@ function hPlot = matRad_plotBrachySeedsSlice(axesHandle,stf,ct,plane,slice)
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-hPlot = [];
+matRad_cfg = MatRad_Config.instance();
+
+% graphics handle array: gobjects on MATLAB, numeric handles on Octave
+if matRad_cfg.isOctave
+    hPlot = [];
+else
+    hPlot = gobjects(0);
+end
 
 if isempty(stf) || ~isfield(stf,'seedPoints') || isempty(stf(1).seedPoints.x)
     return;

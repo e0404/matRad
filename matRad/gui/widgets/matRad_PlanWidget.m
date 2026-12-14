@@ -843,7 +843,7 @@ classdef matRad_PlanWidget < matRad_Widget
                 % computed by the stf generator
                 set(handles.editIsoCenter, 'String', '-', 'Enable', 'off');
                 set(handles.checkIsoCenter, 'Enable', 'off');
-            elseif isfield(pln.propStf, 'isoCenter')
+            elseif isfield(pln, 'propStf') && isfield(pln.propStf, 'isoCenter')
                 % sanity check of isoCenter
                 if size(pln.propStf.isoCenter, 1) ~= numOfBeams && size(pln.propStf.isoCenter, 1) == 1
                     pln.propStf.isoCenter = ones(numOfBeams, 1) * pln.propStf.isoCenter(1, :);
@@ -962,7 +962,7 @@ classdef matRad_PlanWidget < matRad_Widget
             % automatically
             if evalin('base', 'exist(''pln'',''var'')')
                 pln = evalin('base', 'pln');
-                if isfield(pln.propStf, 'gantryAngles') && isfield(pln.propStf, 'couchAngles')
+                if isfield(pln, 'propStf') && isfield(pln.propStf, 'gantryAngles') && isfield(pln.propStf, 'couchAngles')
                     oldGantryAngles = pln.propStf.gantryAngles;
                     oldCouchAngles  = pln.propStf.couchAngles;
                 end

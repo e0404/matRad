@@ -152,7 +152,35 @@ function test_PlanWidget_tissuetable
     
     close(figHandles);
     delete(h);
-        
+
+function test_PlanWidget_plnWithoutPropStf
+    % regression: a minimal photon pln without propStf must load and update
+    evalin('base','load photons_testData.mat');
+    pln = evalin('base','pln');
+    minimalPln = struct('radiationMode', pln.radiationMode, 'machine', pln.machine, ...
+                        'numOfFractions', pln.numOfFractions);
+    assignin('base','pln',minimalPln);
+
+    h = [];
+    try
+        h = matRad_PlanWidget();
+        assertTrue(isa(h, 'matRad_PlanWidget'));
+
+        % force a workspace update through a callback
+        set(h.handles.editBixelWidth,'String','5');
+        helper_runCallback(h.handles.editBixelWidth);
+
+        pln = evalin('base','pln');
+        assertTrue(isfield(pln, 'propStf'));
+        assertEqual(pln.propStf.bixelWidth, 5);
+    catch ME
+        evalin('base','clear ct cst pln stf dij resultGUI');
+        delete(h);
+        rethrow(ME);
+    end
+    evalin('base','clear ct cst pln stf dij resultGUI');
+    delete(h);
+
 
 
 function helper_runCallback(hObject)
