@@ -53,6 +53,34 @@ assertEqual(resultGUI.someExistingField, 42);
 % the used optimizer object is returned
 assertTrue(isa(optimizer, 'matRad_OptimizerIPOPT'));
 
+function test_daoDefaultQuantity
+% objectives without explicit quantity use pln.propOpt.quantityOpt, as in
+% the fluence optimization
+if ~matRad_OptimizerIPOPT.isAvailable()
+    moxunit_throw_test_skipped_exception('IPOPT optimizer not available!');
+end
+[dij, cst, pln, sequencing] = helper_getSequencedData();
+
+% no quantityOpt: quantity suggested by the biological model (physical dose)
+plnNoQuantity = pln;
+plnNoQuantity.propOpt = rmfield(pln.propOpt, 'quantityOpt');
+resultGUI = matRad_directApertureOptimization(dij, cst, sequencing.apertureInfo, struct(), plnNoQuantity);
+assertTrue(isfield(resultGUI, 'physicalDose'));
+
+% RBExDose is optimized with the constant RBE of the dij ...
+resultRef = matRad_directApertureOptimization(dij, cst, sequencing.apertureInfo, struct(), pln);
+dijRBE = dij;
+dijRBE.RBE = 1;
+pln.propOpt.quantityOpt = 'RBExDose';
+resultGUI = matRad_directApertureOptimization(dijRBE, cst, sequencing.apertureInfo, struct(), pln);
+assertElementsAlmostEqual(resultGUI.w, resultRef.w);
+
+% ... and cannot be optimized for a dij without biological information
+if isfield(dij, 'RBE')
+    dij = rmfield(dij, 'RBE');
+end
+assertExceptionThrown(@() matRad_directApertureOptimization(dij, cst, sequencing.apertureInfo, struct(), pln));
+
 function test_daoScaleToPrescription
 if ~matRad_OptimizerIPOPT.isAvailable()
     moxunit_throw_test_skipped_exception('IPOPT optimizer not available!');

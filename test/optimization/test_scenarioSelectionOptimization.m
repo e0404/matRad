@@ -123,3 +123,59 @@ resultGUI = matRad_fluenceOptimization(dij, cst, pln);
 D = scenDose([2 3]);
 wExpected = 2 * sum(D) / sum(D.^2);
 assertElementsAlmostEqual(resultGUI.w(1), wExpected, 'relative', 1e-4);
+
+function test_probabilisticOptimizationMatchesStochastic
+% PROB with a squared deviation on a single voxel: f = (E[D] w - dRef)^2 +
+% Var[D] w^2 = sum_s p_s (D_s w - dRef)^2, i.e. the same optimum as STOCH
+ct.numOfCtScen = 1;
+model = matRad_WorstCaseScenarios(ct);
+[dij, cst, pln, scenDose] = helper_singleVoxelProblem(model, 'PROB');
+
+resultGUI = matRad_fluenceOptimization(dij, cst, pln);
+
+p = model.scenProb;
+D = scenDose(model.scenNum2scenIx());
+wExpected = 2 * sum(p .* D) / sum(p .* D.^2);
+assertElementsAlmostEqual(resultGUI.w(1), wExpected, 'relative', 1e-4);
+
+function test_probabilisticOptimizationOnMultipleCtScenarios
+% PROB on all CT scenarios sums expectation and variance of each CT scenario,
+% taken with the probabilities conditional on that CT scenario:
+% w = dRef * sum_ct E_ct[D] / sum_ct E_ct[D^2]
+ct.numOfCtScen = 3;
+model = matRad_WorstCaseScenarios(ct);
+model.ctScenProb = [1 0.2; 2 0.3; 3 0.5];
+[dij, cst, pln, scenDose] = helper_singleVoxelProblem(model, 'PROB');
+pln.propOpt.scen4D = 'all';
+
+resultGUI = matRad_fluenceOptimization(dij, cst, pln);
+
+p = model.scenProb(:);
+D = reshape(scenDose(model.scenNum2scenIx()), [], 1);
+ctOfScen = model.linearMask(:, 1);
+firstMoment = 0;
+secondMoment = 0;
+for ctScen = 1:3
+    isCt = ctOfScen == ctScen;
+    pCt = p(isCt) / sum(p(isCt));
+    firstMoment = firstMoment + sum(pCt .* D(isCt));
+    secondMoment = secondMoment + sum(pCt .* D(isCt).^2);
+end
+assertElementsAlmostEqual(resultGUI.w(1), 2 * firstMoment / secondMoment, 'relative', 1e-4);
+
+function test_probabilisticOptimizationMixedWithStochastic
+% PROB and STOCH objectives on the same voxel: the optimum of the sum is the
+% optimum of each, as both equal sum_s p_s (D_s w - dRef)^2
+ct.numOfCtScen = 1;
+model = matRad_WorstCaseScenarios(ct);
+[dij, cst, pln, scenDose] = helper_singleVoxelProblem(model, 'PROB');
+objective = DoseObjectives.matRad_SquaredDeviation(50, 2);
+objective.robustness = 'STOCH';
+cst{1, 6}{end + 1} = objective;
+
+resultGUI = matRad_fluenceOptimization(dij, cst, pln);
+
+p = model.scenProb;
+D = scenDose(model.scenNum2scenIx());
+wExpected = 2 * sum(p .* D) / sum(p .* D.^2);
+assertElementsAlmostEqual(resultGUI.w(1), wExpected, 'relative', 1e-4);

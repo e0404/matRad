@@ -8,7 +8,7 @@ function test_variableRBECellAxBxComputesIxDoseAndGamma
 [dij, cst] = helper_biologicalDijAndCst(2);
 
 dij = matRad_prepareBiologicalOptimizationDij( ...
-                                              dij, cst, matRad_VariableRBEProjection);
+                                              dij, cst, true);
 
 assertTrue(iscell(dij.ax));
 assertTrue(iscell(dij.bx));
@@ -25,7 +25,7 @@ function test_effectCellAxBxComputesIxDoseWithoutGamma
 [dij, cst] = helper_biologicalDijAndCst(1);
 
 dij = matRad_prepareBiologicalOptimizationDij( ...
-                                              dij, cst, matRad_EffectProjection);
+                                              dij, cst);
 
 assertTrue(iscell(dij.ixDose));
 assertEqual(find(dij.ixDose{1}), [1; 2; 3]);
@@ -36,7 +36,7 @@ function test_missingAxBxIsRebuiltFromCst
 dij = rmfield(dij, {'ax', 'bx'});
 
 dij = matRad_prepareBiologicalOptimizationDij( ...
-                                              dij, cst, matRad_BEDProjection);
+                                              dij, cst);
 
 assertTrue(iscell(dij.ax));
 assertTrue(iscell(dij.bx));
@@ -52,7 +52,7 @@ dij.ax = dij.ax{1};
 dij.bx = dij.bx{1}';
 
 dij = matRad_prepareBiologicalOptimizationDij( ...
-                                              dij, cst, matRad_EffectProjection);
+                                              dij, cst);
 
 assertTrue(iscell(dij.ax));
 assertTrue(iscell(dij.bx));
@@ -64,7 +64,7 @@ function test_invalidAxBxSizeFailsClearly
 dij.ax{1} = dij.ax{1}(1:3);
 
 assertExceptionThrown(@() matRad_prepareBiologicalOptimizationDij( ...
-                                                                  dij, cst, matRad_EffectProjection), 'matRad:Error');
+                                                                  dij, cst), 'matRad:Error');
 
 function [dij, cst] = helper_biologicalDijAndCst(numOfCtScen)
 numOfVoxels = 4;

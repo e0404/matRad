@@ -156,7 +156,7 @@ classdef matRad_OptimizationWidget < matRad_Widget
             classNames = matRad_getObjectivesAndConstraints();
 
             % Get robustness version
-            robustObj = {'none', 'STOCH', 'VWWC', 'VWWC_INV', 'COWC', 'OWC', 'PROB'};
+            robustObj = {'none', 'STOCH', 'VWWC', 'VWWC_INV', 'COWC', 'OWC', 'PROB', 'EXPQ'};
 
             numOfObjectives = 0;
             for i = 1:size(cst, 1)
