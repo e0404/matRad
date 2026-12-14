@@ -32,3 +32,17 @@ function test_differentNumOfBeams
     assertFalse(isempty(msg));
     assertTrue(ischar(msg));
 
+% Brachytherapy: compare the number of seeds instead of rays per beam
+function test_brachyMatchingDijStf
+    stf = struct('radiationMode', 'brachy', 'totalNumOfBixels', 6);
+    dij = struct('totalNumOfBixels', 6, 'numOfBeams', 1);
+    [allMatch, msg] = matRad_compareDijStf(dij, stf);
+    assertTrue(allMatch);
+    assertTrue(isempty(msg));
+
+function test_brachyDifferentNumOfSeeds
+    stf = struct('radiationMode', 'brachy', 'totalNumOfBixels', 6);
+    dij = struct('totalNumOfBixels', 8, 'numOfBeams', 1);
+    [allMatch, msg] = matRad_compareDijStf(dij, stf);
+    assertFalse(allMatch);
+    assertEqual(msg, 'Number of seeds do not match');

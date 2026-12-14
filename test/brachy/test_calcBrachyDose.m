@@ -4,6 +4,23 @@ test_functions =localfunctions();
 
 initTestSuite;
 
+% test the engine defaults
+function test_defaults()
+    matRad_cfg = MatRad_Config.instance();
+    engine = DoseEngines.matRad_TG43BrachyEngine;
+    assertEqual(engine.TG43approximation, '2D');
+    assertEqual(engine.DistanceCutoff, 130);
+    % no engine-specific dose grid, the matRad default is used
+    assertEqual(engine.doseGrid.resolution, matRad_cfg.defaults.propDoseCalc.doseGrid.resolution);
+
+% test that the TG43 approximation set in pln is used (not overwritten by the default)
+function test_approximationFromPln()
+    pln.radiationMode = 'brachy';
+    pln.machine = 'LDR';
+    pln.propDoseCalc.TG43approximation = '1D';
+    engine = DoseEngines.matRad_TG43BrachyEngine(pln);
+    assertEqual(engine.TG43approximation, '1D');
+
 % test if dij struct has required shape
 function test_rightOutput()
     engine = DoseEngines.matRad_TG43BrachyEngine;
