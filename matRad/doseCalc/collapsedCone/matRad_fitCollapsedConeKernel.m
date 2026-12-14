@@ -1,4 +1,4 @@
-function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, varargin)
+function kernel = matRad_fitCollapsedConeKernel(edk, settings)
 % matRad_fitCollapsedConeKernel collapses a conical energy deposition kernel
 % into polar bins and fits a sum of exponentials per component
 %
@@ -10,37 +10,37 @@ function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, varargin)
 % renormalization, escaping energy stays missing). The attenuation
 % coefficients and the split of the scatter energy between its terms are
 % fitted to the normalized cumulative radial energy distribution of each
-% component, for the scatter optionally only up to scatterMaxRadius.
+% component, for the scatter optionally only up to scatterFitRadius.
 %
 % call:
-%   kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles)
-%   kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius)
-%   kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius, numScatterExponentials)
-%   kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius)
+%   kernel = matRad_fitCollapsedConeKernel(edk, settings)
 %
 % input:
-%   edk:                    conical kernel struct with fields angleEdges
-%                           [deg], radiusEdges [mm], primary and scatter
-%                           (nCones x nShells)
-%   numPolarAngles:         number of polar bins, a positive integer that
-%                           divides the number of cones
-%   minRadius:              (optional) smallest radius [mm] included in the
-%                           fit and in the residuals, finite and
-%                           non-negative. Default: 0
-%   numScatterExponentials: (optional) number of exponential terms of the
-%                           scatter component (1 or 2). Default: 1
-%   scatterMaxRadius:       (optional) largest radius [mm] included in the
-%                           fit of the scatter component, not smaller than
-%                           minRadius. Default: Inf
+%   edk:        conical kernel struct with fields angleEdges [deg],
+%               radiusEdges [mm], primary and scatter (nCones x nShells)
+%   settings:   struct with the fit settings
+%                 numPolarAngles          number of polar bins, a positive
+%                                         integer that divides the number
+%                                         of cones (required)
+%                 minRadius               smallest radius [mm] included in
+%                                         the fit and in the residuals.
+%                                         Default: 0
+%                 numScatterExponentials  number of exponential terms of
+%                                         the scatter component (1 or 2).
+%                                         Default: 1
+%                 scatterFitRadius        largest radius [mm] included in
+%                                         the fit of the scatter component,
+%                                         not smaller than minRadius.
+%                                         Default: Inf
 %
-% Empty optional inputs take their default.
-% The fit range of each component has to contain at least as many kernel
-% shells (by their outer radius) as the fit has free parameters: one for a
-% single exponential and three for two exponentials.
+% Missing or empty fields take their default. The fit range of each
+% component has to contain at least as many kernel shells (by their outer
+% radius) as the fit has free parameters: one for a single exponential and
+% three for two exponentials.
 %
 % output:
 %   kernel:         struct with the fit settings numPolarAngles, minRadius,
-%                   numScatterExponentials and scatterMaxRadius, the polar bin
+%                   numScatterExponentials and scatterFitRadius, the polar bin
 %                   edges polarEdges and solid angle bisectors polarAngles
 %                   [deg], the primary weight and attenuation coefficient A and
 %                   a (1 x nBins, 1/mm of water), the scatter weights and
@@ -69,19 +69,11 @@ function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, varargin)
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-p = inputParser();
-p.FunctionName = 'matRad_fitCollapsedConeKernel';
-addRequired(p, 'edk', @isstruct);
-addRequired(p, 'numPolarAngles', @matRad_isPositiveInteger);
-addOptional(p, 'minRadius', [], @matRad_isEmptyOrFiniteNonNegative);
-addOptional(p, 'numScatterExponentials', [], @matRad_isEmptyOrOneOrTwo);
-addOptional(p, 'scatterMaxRadius', [], @matRad_isEmptyOrNonNegative);
-parse(p, edk, numPolarAngles, varargin{:});
-
-minRadius = matRad_valueOrDefault(p.Results.minRadius, 0);
-numScatterExponentials = matRad_valueOrDefault(p.Results.numScatterExponentials, 1);
-scatterMaxRadius = matRad_valueOrDefault(p.Results.scatterMaxRadius, Inf);
-matRad_validateFitSettings(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius);
+settings = matRad_validateFitSettings(edk, settings);
+numPolarAngles = settings.numPolarAngles;
+minRadius = settings.minRadius;
+numScatterExponentials = settings.numScatterExponentials;
+scatterFitRadius = settings.scatterFitRadius;
 
 nCones = size(edk.primary, 1);
 conesPerBin = nCones / numPolarAngles;
@@ -90,7 +82,7 @@ kernel = struct();
 kernel.numPolarAngles = numPolarAngles;
 kernel.minRadius = minRadius;
 kernel.numScatterExponentials = numScatterExponentials;
-kernel.scatterMaxRadius = scatterMaxRadius;
+kernel.scatterFitRadius = scatterFitRadius;
 kernel.polarEdges = edk.angleEdges(1:conesPerBin:end);
 cosEdges = cosd(kernel.polarEdges);
 kernel.polarAngles = acosd(0.5 * (cosEdges(1:end - 1) + cosEdges(2:end)));
@@ -98,7 +90,7 @@ kernel.polarAngles = acosd(0.5 * (cosEdges(1:end - 1) + cosEdges(2:end)));
 rOuter = edk.radiusEdges(2:end);
 comps = {'primary', 'scatter'};
 numTerms = [1 numScatterExponentials];
-maxRadius = [Inf scatterMaxRadius];
+maxRadius = [Inf scatterFitRadius];
 inFit = rOuter >= minRadius;
 masks = {inFit, inFit & rOuter <= 10, inFit & rOuter >= 100};
 suffix = {'Cum', 'CumNear', 'CumFar'};
@@ -143,59 +135,53 @@ end
 
 end
 
-function value = matRad_valueOrDefault(value, default)
-if isempty(value)
-    value = default;
-end
-end
-
-% validation functions of the inputParser (named, so that its messages say what is expected)
-function valid = matRad_isRealScalar(v)
-valid = isnumeric(v) && isscalar(v) && isreal(v) && ~isnan(v);
-end
-
-function valid = matRad_isPositiveInteger(v)
-valid = matRad_isRealScalar(v) && isfinite(v) && v >= 1 && v == fix(v);
-end
-
-function valid = matRad_isEmptyOrFiniteNonNegative(v)
-valid = isempty(v) || (matRad_isRealScalar(v) && isfinite(v) && v >= 0);
-end
-
-function valid = matRad_isEmptyOrOneOrTwo(v)
-valid = isempty(v) || (matRad_isRealScalar(v) && any(v == [1 2]));
-end
-
-function valid = matRad_isEmptyOrNonNegative(v)
-valid = isempty(v) || (matRad_isRealScalar(v) && v >= 0);
-end
-
-function matRad_validateFitSettings(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius)
-% Checks the settings against each other and the kernel (the single
-% inputs are validated by the inputParser): the polar bins have to divide
-% the cones, and every component needs enough kernel shells in its fit
-% range for the number of free parameters of its fit.
+function settings = matRad_validateFitSettings(edk, settings)
+% Completes the settings with the defaults and checks them against each
+% other and the kernel: the polar bins have to divide the cones, and every
+% component needs enough kernel shells in its fit range for the number of
+% free parameters of its fit.
 matRad_cfg = MatRad_Config.instance();
 
-nCones = size(edk.primary, 1);
-if mod(nCones, numPolarAngles) ~= 0
-    matRad_cfg.dispError('Number of polar angles (%d) must divide the number of kernel cones (%d).', numPolarAngles, nCones);
+defaults = struct('numPolarAngles', [], 'minRadius', 0, 'numScatterExponentials', 1, 'scatterFitRadius', Inf);
+if ~isstruct(settings) || ~isscalar(settings)
+    matRad_cfg.dispError('The fit settings must be a struct.');
 end
-if scatterMaxRadius < minRadius
-    matRad_cfg.dispError('The maximum scatter fit radius (%g mm) must not be smaller than the minimum fit radius (%g mm).', ...
-                         scatterMaxRadius, minRadius);
+unknown = setdiff(fieldnames(settings), fieldnames(defaults));
+if ~isempty(unknown)
+    matRad_cfg.dispWarning('Ignoring unknown collapsed cone fit settings: %s.', strjoin(unknown', ', '));
+end
+names = fieldnames(defaults);
+for i = 1:numel(names)
+    if ~isfield(settings, names{i}) || isempty(settings.(names{i}))
+        settings.(names{i}) = defaults.(names{i});
+    end
+end
+
+nCones = size(edk.primary, 1);
+n = settings.numPolarAngles;
+if ~(isscalar(n) && n >= 1 && n == fix(n) && mod(nCones, n) == 0)
+    matRad_cfg.dispError('numPolarAngles must be a positive integer that divides the %d kernel cones.', nCones);
+end
+if ~(isscalar(settings.minRadius) && settings.minRadius >= 0 && isfinite(settings.minRadius))
+    matRad_cfg.dispError('minRadius must be a finite, non-negative scalar.');
+end
+if ~(isscalar(settings.numScatterExponentials) && any(settings.numScatterExponentials == [1 2]))
+    matRad_cfg.dispError('numScatterExponentials must be 1 or 2.');
+end
+if ~(isscalar(settings.scatterFitRadius) && settings.scatterFitRadius >= settings.minRadius)
+    matRad_cfg.dispError('scatterFitRadius must be a scalar not smaller than minRadius (%g mm).', settings.minRadius);
 end
 
 rOuter = edk.radiusEdges(2:end);
 comps = {'primary', 'scatter'};
-numTerms = [1 numScatterExponentials];
-maxRadius = [Inf scatterMaxRadius];
+numTerms = [1 settings.numScatterExponentials];
+maxRadius = [Inf settings.scatterFitRadius];
 for c = 1:2
-    numShells = nnz(rOuter >= minRadius & rOuter <= maxRadius(c));
+    numShells = nnz(rOuter >= settings.minRadius & rOuter <= maxRadius(c));
     numParams = 2 * numTerms(c) - 1;
     if numShells < numParams
         matRad_cfg.dispError('The %s fit needs at least %d kernel shells between %g and %g mm, but there are %d.', ...
-                             comps{c}, numParams, minRadius, maxRadius(c), numShells);
+                             comps{c}, numParams, settings.minRadius, maxRadius(c), numShells);
     end
 end
 end

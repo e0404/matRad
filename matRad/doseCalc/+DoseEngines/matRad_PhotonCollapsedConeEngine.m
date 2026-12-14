@@ -13,25 +13,27 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %
     %   Configurable properties (pln.propDoseCalc):
     %
-    %   - numPolarAngles: number of polar cone bins (divisor of 48)
-    %   - numAzimuthalAngles: number of azimuthal cones per polar bin
+    %   - kernelSettings: struct with the kernel and cone settings (fields that are not given keep their default):
+    %       database                database of monoenergetic energy deposition kernels (file or struct, default:
+    %                               water kernels computed with EGSnrc/EDKnrc), see matRad_getCollapsedConeKernel
+    %       numPolarAngles          number of polar cone bins (divisor of 48). Default: 12
+    %       numAzimuthalAngles      number of azimuthal cones per polar bin. Default: 8
+    %       numScatterExponentials  number of exponential terms of the scatter kernel (1 or 2). Default: 1
+    %       scatterFitRadius        largest radius [mm] included in the fit of the scatter kernel. Default: 200
+    %       tilt                    polar axis of the cones, 'beam' (beam axis, same transport lattice for all bixels
+    %                               of a beam) or 'ray' (ray of each bixel, which causes lattice aliasing in the summed
+    %                               dose). Default: 'beam'
     %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
     %     within max(geometricLateralCutOff, scatterCutOff) around each ray
     %   - normalizationDepth: depth [mm] of the absolute dose normalization
-    %   - kernelDatabase: database of monoenergetic energy deposition kernels (file or struct, default: water kernels
-    %     computed with EGSnrc/EDKnrc), see matRad_getCollapsedConeKernel
     %   - energySpectrum: photon energy spectrum (struct with the fields energy [MeV] and fluence, or an EGSnrc spectrum
     %     file). Default: empty, i.e. machine.data.energySpectrum
-    %   - scatterFitRadius: largest radius [mm] included in the fit of the scatter kernel
     %   - useMex: use the compiled transport if available
     %   - numThreads: number of OpenMP threads of the mex file (0 = default)
     %   - hardeningCorrection: use the depth dependent effective attenuation mu0 / (1 + beta d) of the TERMA, with mu0
     %     and beta fitted so that the broad field depth dose matches the machine data
-    %   - numScatterExponentials: number of exponential terms of the scatter kernel (1 or 2)
-    %   - kernelTilt: polar axis of the cones, 'beam' (beam axis, same transport lattice for all bixels of a beam) or
-    %     'ray' (ray of each bixel, which causes lattice aliasing in the summed dose)
     %   - beamForward: forward dose with a single transport of the weighted TERMA of all bixels of a beam (only with
-    %     kernelTilt 'beam'); without the cut-offs this equals the dose influence matrix times the weights
+    %     kernelSettings.tilt 'beam'); without the cut-offs this equals the dose influence matrix times the weights
     %   - enableDijSampling: enable the lateral dij sampling
     %   - dijSampling: sampling parameters, see matRad_sampleDij
     %
@@ -72,23 +74,18 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     end
 
     properties (SetAccess = public, GetAccess = public)
-        numPolarAngles = 12 % number of polar cone bins, must divide the 48 cones of the kernel data
-        numAzimuthalAngles = 8 % number of azimuthal cones per polar bin
+        kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
         scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
         normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
-        kernelDatabase % monoenergetic kernel database (file or struct), default: water kernels in matRad/doseCalc/collapsedCone
         energySpectrum = [] % photon energy spectrum (struct or EGSnrc spectrum file), empty: machine.data.energySpectrum
-        scatterFitRadius = 200 % largest radius [mm] included in the fit of the scatter kernel
         useMex = true % use the compiled transport matRad_collapsedConeMex if available
         numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
         enableDijSampling = true % enable the lateral sampling of the dose influence matrix
         dijSampling % struct with the dij sampling parameters, see matRad_sampleDij
         randomSeed = 0 % seed of the random numbers used for the dij sampling
         ignoreInvalidValues = false % do not raise an error for NaN, infinite or negative doses
-        kernelTilt = 'beam' % polar axis of the cones, 'beam' (beam axis) or 'ray' (ray of each bixel)
-        numScatterExponentials = 1 % number of exponential terms of the scatter kernel (1 or 2)
         hardeningCorrection = true % use the fitted depth dependent effective attenuation of the TERMA
-        beamForward = true % forward dose with one transport per beam (kernelTilt 'beam' only)
+        beamForward = true % forward dose with one transport per beam (kernelSettings.tilt 'beam' only)
     end
 
     properties (SetAccess = protected, GetAccess = public)
@@ -126,7 +123,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % Sets the default properties of the engine
             setDefaults@DoseEngines.matRad_PencilBeamEngineAbstract(this);
 
-            this.kernelDatabase = this.defaultKernelDatabase();
+            this.kernelSettings = this.defaultKernelSettings();
 
             this.dijSampling.relDoseThreshold = 0.01;
             this.dijSampling.latCutOff = 20;
@@ -160,9 +157,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 matRad_cfg.dispWarning('Photon machine file does not contain penumbraFWHMatIso. Assuming %g mm.', this.penumbraFWHM);
             end
 
-            if ~any(strcmp(this.kernelTilt, {'beam', 'ray'}))
-                matRad_cfg.dispError('Unknown kernel tilt ''%s'', use ''beam'' or ''ray''.', this.kernelTilt);
-            end
+            this.validateKernelSettings();
 
             if this.scatterCutOff < 50
                 matRad_cfg.dispWarning('Scatter cut-off of %g mm is small and truncates the scatter dose.', this.scatterCutOff);
@@ -171,7 +166,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             this.effectiveLateralCutOff = max(this.geometricLateralCutOff, this.scatterCutOff) + bixelWidth / sqrt(2);
 
             this.initKernel(dij.doseGrid);
-            [this.localDirections, this.directionWeights] = this.getConeDirections(this.kernel, this.numAzimuthalAngles);
+            [this.localDirections, this.directionWeights] = this.getConeDirections(this.kernel, this.kernelSettings.numAzimuthalAngles);
 
             this.densityCubes = cell(1, numel(this.cubeWED));
             for s = 1:numel(this.cubeWED)
@@ -210,6 +205,38 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             end
         end
 
+        function validateKernelSettings(this)
+            % Completes kernelSettings with the defaults (e.g. after a partial
+            % assignment from pln.propDoseCalc.kernelSettings), warns about
+            % unknown fields and checks the settings used by the engine itself;
+            % the fit settings are checked by matRad_fitCollapsedConeKernel
+            matRad_cfg = MatRad_Config.instance();
+            defaults = this.defaultKernelSettings();
+            if ~isstruct(this.kernelSettings) || ~isscalar(this.kernelSettings)
+                matRad_cfg.dispError('kernelSettings must be a struct.');
+            end
+            unknown = setdiff(fieldnames(this.kernelSettings), fieldnames(defaults));
+            if ~isempty(unknown)
+                matRad_cfg.dispWarning('Ignoring unknown kernelSettings fields: %s.', strjoin(unknown', ', '));
+                this.kernelSettings = rmfield(this.kernelSettings, unknown);
+            end
+            names = fieldnames(defaults);
+            for i = 1:numel(names)
+                if ~isfield(this.kernelSettings, names{i}) || isempty(this.kernelSettings.(names{i}))
+                    this.kernelSettings.(names{i}) = defaults.(names{i});
+                end
+            end
+
+            settings = this.kernelSettings;
+            if ~ischar(settings.tilt) || ~any(strcmp(settings.tilt, {'beam', 'ray'}))
+                matRad_cfg.dispError('kernelSettings.tilt must be ''beam'' or ''ray''.');
+            end
+            n = settings.numAzimuthalAngles;
+            if ~(isscalar(n) && n >= 1 && n == fix(n))
+                matRad_cfg.dispError('kernelSettings.numAzimuthalAngles must be a positive integer.');
+            end
+        end
+
         function initKernel(this, doseGrid)
             % Builds the polyenergetic kernel from the kernel database and the
             % energy spectrum, with the smallest fitted radius at half the
@@ -223,10 +250,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 matRad_cfg.dispInfo('%s\n', msg);
             end
 
-            minRadius = 0.5 * min([doseGrid.resolution.x doseGrid.resolution.y doseGrid.resolution.z]);
-            [this.kernel, this.kernelSpectrumInfo] = matRad_getCollapsedConeKernel(this.kernelDatabase, spectrum, this.numPolarAngles, ...
-                                                                                   minRadius, this.numScatterExponentials, ...
-                                                                                   this.scatterFitRadius);
+            settings = this.kernelSettings;
+            fitSettings = struct('numPolarAngles', settings.numPolarAngles, ...
+                                 'minRadius', 0.5 * min([doseGrid.resolution.x doseGrid.resolution.y doseGrid.resolution.z]), ...
+                                 'numScatterExponentials', settings.numScatterExponentials, ...
+                                 'scatterFitRadius', settings.scatterFitRadius);
+            [this.kernel, this.kernelSpectrumInfo] = matRad_getCollapsedConeKernel(settings.database, spectrum, fitSettings);
 
             info = this.kernelSpectrumInfo;
             if info.termaBelowRange > 0.01 || info.termaAboveRange > 0.01
@@ -243,7 +272,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             ray = initRay@DoseEngines.matRad_PencilBeamEngineAbstract(this, currBeam, j);
 
             rotT = double(currBeam.rotMat_system_T);
-            if strcmp(this.kernelTilt, 'beam')
+            if strcmp(this.kernelSettings.tilt, 'beam')
                 rayDirWorld = [0 1 0] * rotT';
             else
                 rayDirWorld = (double(ray.targetPoint_bev) - double(ray.sourcePoint_bev)) * rotT';
@@ -292,7 +321,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % Dose calculation. Forward calculations with the beam axis tilt
             % transport the weighted TERMA of all bixels of a beam at once,
             % all other calculations are performed bixel by bixel
-            if ~(this.calcDoseDirect && this.beamForward && strcmp(this.kernelTilt, 'beam'))
+            if ~(this.calcDoseDirect && this.beamForward && strcmp(this.kernelSettings.tilt, 'beam'))
                 dij = calcDose@DoseEngines.matRad_PencilBeamEngineAbstract(this, ct, cst, stf);
                 return
             end
@@ -488,8 +517,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             kernelDatabase = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
             energySpectrum = [];
             if isstruct(pln) && isfield(pln, 'propDoseCalc')
-                if isfield(pln.propDoseCalc, 'kernelDatabase')
-                    kernelDatabase = pln.propDoseCalc.kernelDatabase;
+                if isfield(pln.propDoseCalc, 'kernelSettings') && isfield(pln.propDoseCalc.kernelSettings, 'database') && ...
+                        ~isempty(pln.propDoseCalc.kernelSettings.database)
+                    kernelDatabase = pln.propDoseCalc.kernelSettings.database;
                 end
                 if isfield(pln.propDoseCalc, 'energySpectrum')
                     energySpectrum = pln.propDoseCalc.energySpectrum;
@@ -530,6 +560,16 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             inBox = all(sub >= repmat(boxLo, size(sub, 1), 1) & sub <= repmat(boxHi, size(sub, 1), 1), 2);
             local = sub(inBox, :) - repmat(boxLo - 1, nnz(inBox), 1);
             localIx = sub2ind(boxHi - boxLo + 1, local(:, 1), local(:, 2), local(:, 3));
+        end
+
+        function settings = defaultKernelSettings()
+            % Returns the default kernel and cone settings (kernelSettings)
+            settings = struct('database', DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase(), ...
+                              'numPolarAngles', 12, ...
+                              'numAzimuthalAngles', 8, ...
+                              'numScatterExponentials', 1, ...
+                              'scatterFitRadius', 200, ...
+                              'tilt', 'beam');
         end
 
         function fileName = defaultKernelDatabase()

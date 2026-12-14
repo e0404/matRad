@@ -82,14 +82,16 @@ pln.propSeq.runSequencing = false;
 
 %%
 % The collapsed cone engine is selected with its short name 'CCC'. The
-% number of polar and azimuthal cones and the scatter cut-off, i.e. the
-% lateral margin around each pencil beam in which the scattered energy is
-% transported, can be set in pln.propDoseCalc (the values below are the
-% defaults). More cones and a larger cut-off increase the accuracy and the
-% computation time. All options are described in the pln documentation.
+% number of polar and azimuthal cones (in pln.propDoseCalc.kernelSettings,
+% together with the other kernel settings) and the scatter cut-off, i.e.
+% the lateral margin around each pencil beam in which the scattered energy
+% is transported, can be set in pln.propDoseCalc (the values below are the
+% defaults; kernelSettings fields that are not set keep their default). More
+% cones and a larger cut-off increase the accuracy and the computation time.
+% All options are described in the pln documentation.
 pln.propDoseCalc.engine = 'CCC';
-pln.propDoseCalc.numPolarAngles = 12;
-pln.propDoseCalc.numAzimuthalAngles = 8;
+pln.propDoseCalc.kernelSettings.numPolarAngles = 12;
+pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 8;
 pln.propDoseCalc.scatterCutOff = 150;
 pln.propDoseCalc.doseGrid.resolution.x = 3;
 pln.propDoseCalc.doseGrid.resolution.y = 3;

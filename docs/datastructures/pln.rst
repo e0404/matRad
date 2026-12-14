@@ -144,13 +144,16 @@ The following properties of the pln struct can additionally be adjusted. If they
 
 The following fields configure the collapsed cone engine (``pln.propDoseCalc.engine = 'CCC'``, :class:`DoseEngines.matRad_PhotonCollapsedConeEngine`):
 
-**pln.propDoseCalc.numPolarAngles**
+**pln.propDoseCalc.kernelSettings**
 
-    Number of polar cone bins, must divide 48. Default: *12*.
+    Struct with the kernel and cone settings. Fields that are not given keep their default, unknown fields are ignored with a warning.
 
-**pln.propDoseCalc.numAzimuthalAngles**
-
-    Number of azimuthal cones per polar bin. Default: *8*.
+    * ``database``: database of monoenergetic energy deposition kernels, as file or struct (see :func:`matRad_getCollapsedConeKernel`). Default: the water kernels in ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat``.
+    * ``numPolarAngles``: number of polar cone bins, must divide 48. Default: *12*.
+    * ``numAzimuthalAngles``: number of azimuthal cones per polar bin. Default: *8*.
+    * ``numScatterExponentials``: number of exponential terms of the scatter kernel (1 or 2). Default: *1*.
+    * ``scatterFitRadius``: largest radius included in the fit of the scatter kernel. Default: *200* mm.
+    * ``tilt``: polar axis of the cones, ``'beam'`` (beam axis) or ``'ray'`` (ray of each bixel). Default: *'beam'*.
 
 **pln.propDoseCalc.scatterCutOff**
 
@@ -164,29 +167,13 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
 
     Use the fitted depth dependent effective attenuation of the TERMA. Default: *true*.
 
-**pln.propDoseCalc.kernelTilt**
-
-    Polar axis of the cones, ``'beam'`` (beam axis) or ``'ray'`` (ray of each bixel). Default: *'beam'*.
-
-**pln.propDoseCalc.kernelDatabase**
-
-    Database of monoenergetic energy deposition kernels, as file or struct (see :func:`matRad_getCollapsedConeKernel`). Default: the water kernels in ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat``.
-
 **pln.propDoseCalc.energySpectrum**
 
     Photon energy spectrum used to combine the kernels, as struct with the bin centers ``energy`` [MeV] and the relative ``fluence`` per bin, or as EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum and a nominal energy of 6 MV currently use the 6 MV spectrum of ompMC (``thirdParty/ompMC/spectra/mohan6.spectrum``).
 
-**pln.propDoseCalc.numScatterExponentials**
-
-    Number of exponential terms of the scatter kernel. Default: *1*.
-
-**pln.propDoseCalc.scatterFitRadius**
-
-    Largest radius included in the fit of the scatter kernel. Default: *200* mm.
-
 **pln.propDoseCalc.beamForward**
 
-    Forward dose with a single transport of the weighted TERMA of all bixels of a beam (only with ``kernelTilt = 'beam'``). Default: *true*.
+    Forward dose with a single transport of the weighted TERMA of all bixels of a beam (only with ``kernelSettings.tilt = 'beam'``). Default: *true*.
 
 **pln.propDoseCalc.useMex** / **pln.propDoseCalc.numThreads**
 

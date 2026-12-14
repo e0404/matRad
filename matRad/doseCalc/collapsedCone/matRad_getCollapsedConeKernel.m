@@ -1,5 +1,4 @@
-function [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spectrum, numPolarAngles, minRadius, ...
-                                                                numScatterExponentials, scatterMaxRadius)
+function [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spectrum, fitSettings)
 % matRad_getCollapsedConeKernel returns the fitted collapsed cone kernel
 % for a photon energy spectrum from a database of monoenergetic energy
 % deposition kernels
@@ -12,10 +11,7 @@ function [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spe
 % changes on disk. "clear matRad_getCollapsedConeKernel" empties the cache.
 %
 % call:
-%   kernel = matRad_getCollapsedConeKernel(edkDatabase, spectrum, numPolarAngles, minRadius)
-%   kernel = matRad_getCollapsedConeKernel(edkDatabase, spectrum, numPolarAngles, minRadius, numScatterExponentials)
-%   [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spectrum, numPolarAngles, minRadius, ...
-%                                                          numScatterExponentials, scatterMaxRadius)
+%   [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spectrum, fitSettings)
 %
 % input:
 %   edkDatabase:            kernel database file (containing the variable
@@ -33,13 +29,9 @@ function [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spe
 %                                          the kernel medium
 %   spectrum:               struct with the bin centers energy [MeV] and
 %                           the relative photon fluence per bin
-%   numPolarAngles:         number of polar bins, must divide the number of
-%                           kernel cones
-%   minRadius:              smallest radius [mm] included in the fit
-%   numScatterExponentials: (optional) number of exponential terms of the
-%                           scatter component (1 or 2). Default: 1
-%   scatterMaxRadius:       (optional) largest radius [mm] included in the
-%                           fit of the scatter component. Default: Inf
+%   fitSettings:            struct with the fit settings numPolarAngles,
+%                           minRadius, numScatterExponentials and
+%                           scatterFitRadius, see matRad_fitCollapsedConeKernel
 %
 % output:
 %   kernel:         fitted kernel, see matRad_fitCollapsedConeKernel
@@ -63,13 +55,6 @@ persistent cache loadedDatabase
 
 maxCacheEntries = 10;
 
-if nargin < 5 || isempty(numScatterExponentials)
-    numScatterExponentials = 1;
-end
-if nargin < 6 || isempty(scatterMaxRadius)
-    scatterMaxRadius = Inf;
-end
-
 if ischar(edkDatabase)
     [databaseKey, loadedDatabase] = matRad_databaseFromFile(edkDatabase, loadedDatabase);
     database = loadedDatabase.data;
@@ -81,7 +66,7 @@ end
 key = struct('database', {databaseKey}, ...
              'energy', double(spectrum.energy(:)'), ...
              'fluence', double(spectrum.fluence(:)'), ...
-             'fit', [numPolarAngles minRadius numScatterExponentials scatterMaxRadius]);
+             'fit', fitSettings);
 
 for i = 1:numel(cache)
     if isequal(cache(i).key, key)
@@ -92,7 +77,7 @@ for i = 1:numel(cache)
 end
 
 [poly, spectrumInfo] = matRad_combineCollapsedConeKernel(database, spectrum);
-kernel = matRad_fitCollapsedConeKernel(poly, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius);
+kernel = matRad_fitCollapsedConeKernel(poly, fitSettings);
 
 entry = struct('key', key, 'kernel', kernel, 'spectrumInfo', spectrumInfo);
 if isempty(cache)

@@ -209,7 +209,7 @@ end
 function engines = matRad_validationEngines(opts)
 engines.SVDPB = struct('engine', 'SVDPB', 'kernelCutOff', Inf, 'geometricLateralCutOff', 180, 'enableDijSampling', false);
 engines.CCC = struct('engine', 'CCC', 'enableDijSampling', false);
-engines.CCCray = struct('engine', 'CCC', 'enableDijSampling', false, 'kernelTilt', 'ray');
+engines.CCCray = struct('engine', 'CCC', 'enableDijSampling', false, 'kernelSettings', struct('tilt', 'ray'));
 if opts.runOmpMC
     plnMC = struct('radiationMode', 'photons', 'machine', 'Generic');
     if DoseEngines.matRad_PhotonOmpMCEngine.isAvailable(plnMC) && exist('omc_matrad', 'file') == 3

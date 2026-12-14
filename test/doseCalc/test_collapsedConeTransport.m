@@ -250,7 +250,7 @@ coneB = 0.01 * ones(size(theta));
 edk.primary = coneA' * (exp(-0.3 * r1) - exp(-0.3 * r2));
 edk.scatter = coneB' * (exp(-0.02 * r1) - exp(-0.02 * r2));
 
-kernel = matRad_fitCollapsedConeKernel(edk, 12);
+kernel = matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 12));
 assertEqual(kernel.numPolarAngles, 12);
 assertElementsAlmostEqual(kernel.polarEdges, 0:15:180);
 assertElementsAlmostEqual(sum(kernel.A), sum(edk.primary(:)), 'relative', 1e-12);
@@ -259,9 +259,10 @@ assertElementsAlmostEqual(kernel.a, 0.3 * ones(1, 12), 'relative', 1e-4);
 assertElementsAlmostEqual(kernel.b, 0.02 * ones(1, 12), 'relative', 1e-3);
 assertTrue(all(kernel.residual.primaryCum < 1e-4));
 
-kernel = matRad_fitCollapsedConeKernel(edk, 12, 1.5, 1, 200);
+kernel = matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 12, 'minRadius', 1.5, 'scatterFitRadius', 200));
 assertEqual(kernel.minRadius, 1.5);
-assertEqual(kernel.scatterMaxRadius, 200);
+assertEqual(kernel.numScatterExponentials, 1);
+assertEqual(kernel.scatterFitRadius, 200);
 assertElementsAlmostEqual(kernel.b, 0.02 * ones(1, 12), 'relative', 1e-3);
 assertElementsAlmostEqual(kernel.a, 0.3 * ones(1, 12), 'relative', 1e-4);
 assertElementsAlmostEqual(sum(kernel.A), sum(edk.primary(:)), 'relative', 1e-12);
@@ -274,7 +275,7 @@ r2 = edk.radiusEdges(2:end);
 shell = @(att) exp(-att * r1) - exp(-att * r2);
 edk.primary = 0.02 * ones(48, 1) * shell(0.3);
 edk.scatter = ones(48, 1) * (0.006 * shell(0.1) + 0.004 * shell(0.02));
-kernel = matRad_fitCollapsedConeKernel(edk, 12, 0, 2);
+kernel = matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 12, 'numScatterExponentials', 2));
 assertEqual(size(kernel.B), [2 12]);
 assertElementsAlmostEqual(sum(kernel.B(:)), sum(edk.scatter(:)), 'relative', 1e-10);
 assertElementsAlmostEqual(kernel.b(1, :), 0.1 * ones(1, 12), 'relative', 0.02);
@@ -287,21 +288,37 @@ edk.angleEdges = 0:3.75:180;
 edk.radiusEdges = [0 1 2];
 edk.primary = ones(48, 2);
 edk.scatter = ones(48, 2);
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 7));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 7)));
 
 function test_fitRejectsInvalidSettings
 edk.angleEdges = [0 90 180];
 edk.radiusEdges = [0 1 2 3 4];
 edk.primary = ones(2, 4);
 edk.scatter = ones(2, 4);
-for n = {0, -1, 0.5, Inf, NaN, [1 2]}
-    assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, n{1}));
+for n = {[], 0, -1, 0.5, Inf, NaN, [1 2]}
+    assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', n)));
 end
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, -1));
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 3, 1, 2));
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 5));
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 0, 2, 2));
-assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 0, [1 2]));
+invalid = {struct('minRadius', -1), ...
+           struct('minRadius', 3, 'scatterFitRadius', 2), ...
+           struct('minRadius', 5), ...
+           struct('numScatterExponentials', 2, 'scatterFitRadius', 2), ...
+           struct('numScatterExponentials', [1 2])};
+for i = 1:numel(invalid)
+    settings = invalid{i};
+    settings.numPolarAngles = 2;
+    assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, settings));
+end
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2));
+
+function test_fitDefaultsAndUnknownSettings
+edk.angleEdges = [0 90 180];
+edk.radiusEdges = [0 1 2 3 4];
+edk.primary = ones(2, 4);
+edk.scatter = ones(2, 4);
+[logEntries, kernel] = helper_captureLog(@() matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 2, 'minRadius', [], ...
+                                                                                       'scatterMaxRadius', 3)));
+assertTrue(helper_logContains(logEntries, 'WARNING', 'scatterMaxRadius'));
+assertEqual([kernel.minRadius kernel.numScatterExponentials kernel.scatterFitRadius], [0 1 Inf]);
 
 function test_transportLimitingCases
 % Vacuum and zero attenuation must give exactly zero, even when multiple

@@ -21,8 +21,8 @@ pln.propStf.bixelWidth = bixelWidth;
 pln.propStf.isoCenter = matRad_getIsoCenter(cst, ct, 0);
 pln.propDoseCalc.engine = 'CCC';
 pln.propDoseCalc.doseGrid.resolution = struct('x', res, 'y', res, 'z', res);
-pln.propDoseCalc.numPolarAngles = 4;
-pln.propDoseCalc.numAzimuthalAngles = 4;
+pln.propDoseCalc.kernelSettings.numPolarAngles = 4;
+pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 4;
 pln.propDoseCalc.scatterCutOff = 50;
 pln.propDoseCalc.enableDijSampling = false;
 stf = matRad_generateStf(ct, cst, pln);
@@ -57,14 +57,15 @@ end
 function test_getCCCEngineFromPln
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
 pln.propDoseCalc.engine = 'CCC';
-pln.propDoseCalc.numAzimuthalAngles = 6;
+pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 6;
 pln.propDoseCalc.scatterCutOff = 80;
 engine = DoseEngines.matRad_DoseEngineBase.getEngineFromPln(pln);
 assertTrue(isa(engine, 'DoseEngines.matRad_PhotonCollapsedConeEngine'));
-assertEqual(engine.numAzimuthalAngles, 6);
 assertEqual(engine.scatterCutOff, 80);
-assertEqual(engine.numPolarAngles, 12);
-assertEqual(engine.kernelTilt, 'beam');
+% a partial kernelSettings struct keeps the defaults of the other fields
+defaults = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelSettings();
+defaults.numAzimuthalAngles = 6;
+assertEqual(engine.kernelSettings, defaults);
 
 function test_isAvailable
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
@@ -72,20 +73,20 @@ assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 pln = struct('radiationMode', 'protons', 'machine', 'Generic');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
-pln.propDoseCalc.kernelDatabase = fullfile(tempdir(), 'matRad_noSuchKernelDatabase.mat');
+pln.propDoseCalc.kernelSettings.database = fullfile(tempdir(), 'matRad_noSuchKernelDatabase.mat');
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln));
 
 function test_kernelFromDatabase
 fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
 spectrum = helper_genericSpectrum();
-kernel = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5);
+kernel = matRad_getCollapsedConeKernel(fileName, spectrum, struct('numPolarAngles', 12, 'minRadius', 1.5));
 assertEqual(numel(kernel.A), 12);
 assertTrue(all(kernel.A >= 0 & kernel.B >= 0 & kernel.a > 0 & kernel.b > 0));
 total = sum(kernel.A + kernel.B);
 assertTrue(total > 0.9 && total < 1);
-kernel6 = matRad_getCollapsedConeKernel(fileName, spectrum, 6, 1.5);
+kernel6 = matRad_getCollapsedConeKernel(fileName, spectrum, struct('numPolarAngles', 6, 'minRadius', 1.5));
 assertElementsAlmostEqual(sum(kernel6.A + kernel6.B), total, 'relative', 1e-10);
-kernel2 = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 2);
+kernel2 = matRad_getCollapsedConeKernel(fileName, spectrum, struct('numPolarAngles', 12, 'minRadius', 1.5, 'numScatterExponentials', 2));
 assertEqual(size(kernel2.B), [2 12]);
 assertElementsAlmostEqual(sum(kernel2.A) + sum(kernel2.B(:)), total, 'relative', 1e-10);
 
@@ -94,16 +95,17 @@ function test_kernelCacheAndInputs
 % kernel as its file and a harder spectrum gives a different kernel
 fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
 spectrum = helper_genericSpectrum();
-[kernel, info] = matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 1, 200);
-assertEqual(matRad_getCollapsedConeKernel(fileName, spectrum, 12, 1.5, 1, 200), kernel);
+settings = struct('numPolarAngles', 12, 'minRadius', 1.5, 'numScatterExponentials', 1, 'scatterFitRadius', 200);
+[kernel, info] = matRad_getCollapsedConeKernel(fileName, spectrum, settings);
+assertEqual(matRad_getCollapsedConeKernel(fileName, spectrum, settings), kernel);
 data = load(fileName, 'edkDatabase');
-assertEqual(matRad_getCollapsedConeKernel(data.edkDatabase, spectrum, 12, 1.5, 1, 200), kernel);
+assertEqual(matRad_getCollapsedConeKernel(data.edkDatabase, spectrum, settings), kernel);
 assertEqual(kernel.minRadius, 1.5);
-assertEqual(kernel.scatterMaxRadius, 200);
+assertEqual(kernel.scatterFitRadius, 200);
 
 harder = spectrum;
 harder.fluence = spectrum.fluence .* spectrum.energy;
-[kernelHard, infoHard] = matRad_getCollapsedConeKernel(fileName, harder, 12, 1.5, 1, 200);
+[kernelHard, infoHard] = matRad_getCollapsedConeKernel(fileName, harder, settings);
 assertFalse(isequal(kernelHard.b, kernel.b));
 meanEnergy = @(i) sum(i.kernelWeights .* i.kernelEnergies);
 assertTrue(meanEnergy(infoHard) > meanEnergy(info));
@@ -182,8 +184,8 @@ assertElementsAlmostEqual(doseMex.physicalDose, doseRef.physicalDose, 'absolute'
 
 function test_shortRangeKernelCentralAxis
 [ct, cst, pln, stf] = helper_waterBox(30, 6, 10, 20);
-[pln.propDoseCalc.kernelDatabase, pln.propDoseCalc.energySpectrum] = helper_shortRangeDatabase();
-pln.propDoseCalc.numPolarAngles = 4;
+[pln.propDoseCalc.kernelSettings.database, pln.propDoseCalc.energySpectrum] = helper_shortRangeDatabase();
+pln.propDoseCalc.kernelSettings.numPolarAngles = 4;
 pln.propDoseCalc.scatterCutOff = 20;
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 resultGUI = engine.calcDoseForward(ct, cst, stf, ones(sum([stf.totalNumOfBixels]), 1));
@@ -213,7 +215,8 @@ assertElementsAlmostEqual(dose, reference, 'relative', 0.01);
 function test_hardeningFit
 machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
 fileName = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
-kernel = matRad_getCollapsedConeKernel(fileName, helper_genericSpectrum(), 12, 2.5, 1, 200);
+settings = struct('numPolarAngles', 12, 'minRadius', 2.5, 'numScatterExponentials', 1, 'scatterFitRadius', 200);
+kernel = matRad_getCollapsedConeKernel(fileName, helper_genericSpectrum(), settings);
 [mu0, beta] = DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardening(kernel, machine, 5, 100);
 assertTrue(mu0 > 0 && beta > 0);
 depths = [30 100 200 300];
@@ -283,10 +286,26 @@ pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spe
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
 
-function test_invalidKernelTilt
+function test_invalidKernelSettings
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
-pln.propDoseCalc.kernelTilt = 'voxel';
+pln.propDoseCalc.kernelSettings.tilt = 'voxel';
 assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
+pln.propDoseCalc.kernelSettings.tilt = 'beam';
+pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 0;
+assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
+pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 4;
+pln.propDoseCalc.kernelSettings.numPolarAngles = 7;
+assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
+
+function test_unknownKernelSettingWarns
+% a misspelled field of kernelSettings is not silently ignored
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+pln.propDoseCalc.kernelSettings.numPolarAngle = 6;
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+logEntries = helper_captureLog(@() engine.calcDoseInfluence(ct, cst, stf));
+assertTrue(helper_logContains(logEntries, 'WARNING', 'numPolarAngle'));
+assertFalse(isfield(engine.kernelSettings, 'numPolarAngle'));
+assertEqual(engine.kernel.numPolarAngles, 4);
 
 function test_multiScenarioDijMatchesSingleScenarios
 % Every scenario of a worst case dij (setup and range shifts) has to equal
