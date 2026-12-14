@@ -1,4 +1,4 @@
-function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius)
+function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, varargin)
 % matRad_fitCollapsedConeKernel collapses a conical energy deposition kernel
 % into polar bins and fits a sum of exponentials per component
 %
@@ -22,14 +22,21 @@ function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius, 
 %   edk:                    conical kernel struct with fields angleEdges
 %                           [deg], radiusEdges [mm], primary and scatter
 %                           (nCones x nShells)
-%   numPolarAngles:         number of polar bins, must divide the number of
-%                           cones
+%   numPolarAngles:         number of polar bins, a positive integer that
+%                           divides the number of cones
 %   minRadius:              (optional) smallest radius [mm] included in the
-%                           fit and in the residuals. Default: 0
+%                           fit and in the residuals, finite and
+%                           non-negative. Default: 0
 %   numScatterExponentials: (optional) number of exponential terms of the
 %                           scatter component (1 or 2). Default: 1
 %   scatterMaxRadius:       (optional) largest radius [mm] included in the
-%                           fit of the scatter component. Default: Inf
+%                           fit of the scatter component, not smaller than
+%                           minRadius. Default: Inf
+%
+% Empty optional inputs take their default.
+% The fit range of each component has to contain at least as many kernel
+% shells (by their outer radius) as the fit has free parameters: one for a
+% single exponential and three for two exponentials.
 %
 % output:
 %   kernel:         struct with the fit settings numPolarAngles, minRadius,
@@ -62,25 +69,21 @@ function kernel = matRad_fitCollapsedConeKernel(edk, numPolarAngles, minRadius, 
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-matRad_cfg = MatRad_Config.instance();
+p = inputParser();
+p.FunctionName = 'matRad_fitCollapsedConeKernel';
+addRequired(p, 'edk', @isstruct);
+addRequired(p, 'numPolarAngles', @matRad_isPositiveInteger);
+addOptional(p, 'minRadius', [], @matRad_isEmptyOrFiniteNonNegative);
+addOptional(p, 'numScatterExponentials', [], @matRad_isEmptyOrOneOrTwo);
+addOptional(p, 'scatterMaxRadius', [], @matRad_isEmptyOrNonNegative);
+parse(p, edk, numPolarAngles, varargin{:});
 
-if nargin < 3 || isempty(minRadius)
-    minRadius = 0;
-end
-if nargin < 4 || isempty(numScatterExponentials)
-    numScatterExponentials = 1;
-end
-if nargin < 5 || isempty(scatterMaxRadius)
-    scatterMaxRadius = Inf;
-end
-if ~any(numScatterExponentials == [1 2])
-    matRad_cfg.dispError('Only one or two scatter exponentials are supported.');
-end
+minRadius = matRad_valueOrDefault(p.Results.minRadius, 0);
+numScatterExponentials = matRad_valueOrDefault(p.Results.numScatterExponentials, 1);
+scatterMaxRadius = matRad_valueOrDefault(p.Results.scatterMaxRadius, Inf);
+matRad_validateFitSettings(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius);
 
 nCones = size(edk.primary, 1);
-if mod(nCones, numPolarAngles) ~= 0
-    matRad_cfg.dispError('Number of polar angles (%d) must divide the number of kernel cones (%d).', numPolarAngles, nCones);
-end
 conesPerBin = nCones / numPolarAngles;
 
 kernel = struct();
@@ -138,6 +141,63 @@ for c = 1:2
     kernel.residual.([comps{c} 'Energy']) = tail;
 end
 
+end
+
+function value = matRad_valueOrDefault(value, default)
+if isempty(value)
+    value = default;
+end
+end
+
+% validation functions of the inputParser (named, so that its messages say what is expected)
+function valid = matRad_isRealScalar(v)
+valid = isnumeric(v) && isscalar(v) && isreal(v) && ~isnan(v);
+end
+
+function valid = matRad_isPositiveInteger(v)
+valid = matRad_isRealScalar(v) && isfinite(v) && v >= 1 && v == fix(v);
+end
+
+function valid = matRad_isEmptyOrFiniteNonNegative(v)
+valid = isempty(v) || (matRad_isRealScalar(v) && isfinite(v) && v >= 0);
+end
+
+function valid = matRad_isEmptyOrOneOrTwo(v)
+valid = isempty(v) || (matRad_isRealScalar(v) && any(v == [1 2]));
+end
+
+function valid = matRad_isEmptyOrNonNegative(v)
+valid = isempty(v) || (matRad_isRealScalar(v) && v >= 0);
+end
+
+function matRad_validateFitSettings(edk, numPolarAngles, minRadius, numScatterExponentials, scatterMaxRadius)
+% Checks the settings against each other and the kernel (the single
+% inputs are validated by the inputParser): the polar bins have to divide
+% the cones, and every component needs enough kernel shells in its fit
+% range for the number of free parameters of its fit.
+matRad_cfg = MatRad_Config.instance();
+
+nCones = size(edk.primary, 1);
+if mod(nCones, numPolarAngles) ~= 0
+    matRad_cfg.dispError('Number of polar angles (%d) must divide the number of kernel cones (%d).', numPolarAngles, nCones);
+end
+if scatterMaxRadius < minRadius
+    matRad_cfg.dispError('The maximum scatter fit radius (%g mm) must not be smaller than the minimum fit radius (%g mm).', ...
+                         scatterMaxRadius, minRadius);
+end
+
+rOuter = edk.radiusEdges(2:end);
+comps = {'primary', 'scatter'};
+numTerms = [1 numScatterExponentials];
+maxRadius = [Inf scatterMaxRadius];
+for c = 1:2
+    numShells = nnz(rOuter >= minRadius & rOuter <= maxRadius(c));
+    numParams = 2 * numTerms(c) - 1;
+    if numShells < numParams
+        matRad_cfg.dispError('The %s fit needs at least %d kernel shells between %g and %g mm, but there are %d.', ...
+                             comps{c}, numParams, minRadius, maxRadius(c), numShells);
+    end
+end
 end
 
 function [frac, att] = matRad_fitCumulativeExponentials(r, cumData, numTerms)

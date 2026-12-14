@@ -12,6 +12,15 @@ function dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, weigh
 % exponential kernel component with the radiological step length
 % dt = rho * voxel size / abs(cosine to the dominant axis).
 %
+% With the optical depth x = att * dt of a step, a voxel receives the
+% fraction g = (1 - exp(-x)) / x of the incoming flow and the fraction
+% 1 - g of its own source terma * weight. Below x = 0.1 (single) or 0.01
+% (double), 1 - g is evaluated with its Taylor series to avoid cancellation,
+% so that small voxels, low densities and weakly attenuated components keep
+% their relative accuracy (about 1e-6 in single and 1e-13 in double).
+% Voxels without density (rho <= 0 or NaN) and components with zero
+% attenuation have x = 0, deposit nothing and pass the flow on unchanged.
+%
 % All directions (and kernel components) that share the dominant axis and
 % its sign are transported together: their flow is stored aligned to the
 % voxels of the current plane as an n1 x n2 x nColumns array (one column per
@@ -85,6 +94,7 @@ end
 useGPU = matRad_isgpuarrayCompat(terma) || matRad_isgpuarrayCompat(rho);
 terma = matRad_toWorkArray(terma, precision, useGPU);
 rho = matRad_toWorkArray(rho, precision, useGPU);
+rho = max(rho, 0); % negative and NaN densities are treated as void
 
 % geometry and kernel parameters stay in double on the host
 dirs = double(matRad_gatherCompat(dirs));
@@ -159,13 +169,17 @@ useGPU = matRad_isgpuarrayCompat(terma);
 weights = matRad_toWorkArray(reshape(weights(keep), 1, 1, []), precision, useGPU);
 negAttStep = matRad_toWorkArray(reshape(-attStep(keep), 1, 1, []), precision, useGPU);
 numColumns = numel(dirOfColumn);
-sumWeights = sum(weights);
+% optical depth below which 1 - g is taken from its series (see matRad_oneMinusGSeries)
+if strcmp(precision, 'single')
+    seriesLimit = single(0.1);
+else
+    seriesLimit = 0.01;
+end
 
-% rows and columns of each plane that contain TERMA and planes with voxels
-% without density (on the host, so that the loop needs no device queries)
+% rows and columns of each plane that contain TERMA (on the host, so that
+% the loop needs no device queries)
 termaRows = matRad_gatherCompat(reshape(any(terma, 2), n1, nk));
 termaCols = matRad_gatherCompat(reshape(any(terma, 1), n2, nk));
-hasVoid = matRad_gatherCompat(reshape(any(any(~(rho > 0), 1), 2), nk, 1));
 
 % the flow carries a border of one voxel that stays zero, so that shifting
 % moves zeros in at the edges of the volume
@@ -202,44 +216,56 @@ for plane = planes
     i2 = box(3):box(4);
 
     % Ahnesjo recursion for all columns (as in matRad_collapsedConeMex),
-    % with negExpm1 = -(1 - exp(-x)) and g = (1 - exp(-x)) / x
+    % with negX = -x, negExpm1 = -(1 - exp(-x)) and g = (1 - exp(-x)) / x
     rhoPlane = rho(i1, i2, plane);
     termaPlane = terma(i1, i2, plane);
     flowBox = flow(i1 + 1, i2 + 1, :);
     if useGPU
         % one fused element-wise kernel instead of many small array operations
-        [deposit, flowBox] = arrayfun(@matRad_recursionStep, flowBox, termaPlane, rhoPlane, negAttStep, weights);
+        [deposit, flowBox] = arrayfun(@matRad_recursionStep, flowBox, termaPlane, rhoPlane, negAttStep, weights, seriesLimit);
     else
+        % Branch-free (logical indexing is much slower here): the shift by 1e-30
+        % does not change g for x > 1e-23 and gives g = 1 for x = 0 (void or
+        % no attenuation); the series, evaluated at min(x, seriesLimit), is
+        % used for 1 - g below seriesLimit.
         negX = rhoPlane .* negAttStep;
         negExpm1 = expm1(negX);
-        g = negExpm1 ./ negX;
-        if hasVoid(plane)
-            g(repmat(~(rhoPlane > 0), [1 1 numColumns])) = 1;
-        end
-        flowMinusSource = flowBox - termaPlane .* weights;
-        deposit = flowMinusSource .* g;
-        flowBox = flowBox + flowMinusSource .* negExpm1;
+        g = (negExpm1 - 1e-30) ./ (negX - 1e-30);
+        oneMinusG = matRad_oneMinusGSeries(min(-negX, seriesLimit));
+        oneMinusG = oneMinusG + (negX <= -seriesLimit) .* ((1 - g) - oneMinusG);
+        source = termaPlane .* weights;
+        deposit = flowBox .* g + source .* oneMinusG;
+        % new flow = flow .* exp(-x) + source .* (1 - exp(-x))
+        flowBox = flowBox + (flowBox - source) .* negExpm1;
     end
-    % deposit = flow .* g + source .* (1 - g), new flow = flow .* exp(-x) + source .* (1 - exp(-x))
-    dose(i1, i2, plane) = dose(i1, i2, plane) + termaPlane .* sumWeights + sum(deposit, 3);
+    dose(i1, i2, plane) = dose(i1, i2, plane) + sum(deposit, 3);
     flow(i1 + 1, i2 + 1, :) = flowBox;
 end
 end
 
-function [deposit, flow] = matRad_recursionStep(flow, terma, rho, negAttStep, weight)
+function [deposit, flow] = matRad_recursionStep(flow, terma, rho, negAttStep, weight, seriesLimit)
 % Scalar Ahnesjo recursion step for gpuArray arrayfun; has to stay in line
-% with the array expressions in matRad_transportGroup. The deposit lacks
-% the term terma * weight, which the caller adds for all columns at once.
+% with the array expressions in matRad_transportGroup.
 negX = rho * negAttStep;
 negExpm1 = expm1(negX);
-if rho > 0
-    g = negExpm1 / negX;
+if negX > -seriesLimit
+    oneMinusG = matRad_oneMinusGSeries(-negX);
+    g = 1 - oneMinusG;
 else
-    g = negExpm1 - negExpm1 + 1; % one in the working precision
+    g = negExpm1 / negX;
+    oneMinusG = (negX - negExpm1) / negX;
 end
-flowMinusSource = flow - terma * weight;
-deposit = flowMinusSource * g;
-flow = flow + flowMinusSource * negExpm1;
+source = terma * weight;
+deposit = flow * g + source * oneMinusG;
+flow = flow + (flow - source) * negExpm1;
+end
+
+function y = matRad_oneMinusGSeries(x)
+% 1 - (1 - exp(-x)) / x = sum_{k >= 2} (-x)^(k - 1) / k!, truncated after
+% x^5 / 6! in Horner form. Relative truncation error 2 x^5 / 7!: 4e-9 at
+% the single limit x = 0.1 and 4e-14 at the double limit x = 0.01, where
+% the direct formula has a cancellation error of 2 eps / x of the same order.
+y = x .* (1 / 2 - x .* (1 / 6 - x .* (1 / 24 - x .* (1 / 120 - x / 720))));
 end
 
 function [flow, box] = matRad_shiftFlow(flow, d1, d2, box)

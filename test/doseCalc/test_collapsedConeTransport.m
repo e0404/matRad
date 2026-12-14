@@ -288,3 +288,52 @@ edk.radiusEdges = [0 1 2];
 edk.primary = ones(48, 2);
 edk.scatter = ones(48, 2);
 assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 7));
+
+function test_fitRejectsInvalidSettings
+edk.angleEdges = [0 90 180];
+edk.radiusEdges = [0 1 2 3 4];
+edk.primary = ones(2, 4);
+edk.scatter = ones(2, 4);
+for n = {0, -1, 0.5, Inf, NaN, [1 2]}
+    assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, n{1}));
+end
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, -1));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 3, 1, 2));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 5));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 0, 2, 2));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, 2, 0, [1 2]));
+
+function test_transportLimitingCases
+% Vacuum and zero attenuation must give exactly zero, even when multiple
+% components and directions would cause cancellation of the source terms.
+[terma, ~, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
+for precision = {'single', 'double'}
+    t = cast(terma, precision{1});
+    for vacuum = [false true]
+        rho = cast(~vacuum * ones(size(t)), precision{1});
+        att = vacuum * [aA; aB];
+        dose = matRad_collapsedConeTransport(t, rho, voxelSize, dirs, [wA; wB], att);
+        assertEqual(dose, zeros(size(t), precision{1}));
+        if exist('matRad_collapsedConeMex', 'file') == 3
+            doseMex = matRad_collapsedConeMex(t, rho, voxelSize, dirs, [wA; wB], att);
+            assertEqual(dose, doseMex);
+        end
+    end
+end
+
+function test_transportSmallOpticalDepth
+for precision = {'single', 'double'}
+    t = zeros(4, 2, 2, precision{1});
+    t(1, 1, 1) = 1;
+    rho = ones(size(t), precision{1});
+    for x = [1e-12 1e-8 1e-4]
+        dose = matRad_collapsedConeTransport(t, rho, [1 1 1], [1; 0; 0], 1, x);
+        expected = x / 2 - x^2 / 6 + x^3 / 24;
+        assertTrue(all(dose(:) >= 0));
+        assertElementsAlmostEqual(double(dose(1, 1, 1)), expected, 'relative', 2e-6, 0);
+        if exist('matRad_collapsedConeMex', 'file') == 3
+            doseMex = matRad_collapsedConeMex(t, rho, [1 1 1], [1; 0; 0], 1, x);
+            assertElementsAlmostEqual(double(dose), double(doseMex), 'absolute', 2e-6 * max(double(dose(:))));
+        end
+    end
+end

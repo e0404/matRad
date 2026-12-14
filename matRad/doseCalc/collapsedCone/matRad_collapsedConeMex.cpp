@@ -68,6 +68,28 @@ struct Grid {
     std::ptrdiff_t origin[3];
 };
 
+// 1 - (1 - exp(-x)) / x from its Taylor series truncated after x^5 / 6!, used
+// below the optical depth seriesLimit to avoid the cancellation of the direct
+// formula. Same as matRad_oneMinusGSeries in matRad_collapsedConeTransport.m.
+template <typename T>
+inline T oneMinusGSeries(T x)
+{
+    return x * (T(1) / T(2) - x * (T(1) / T(6) - x * (T(1) / T(24) - x * (T(1) / T(120) - x / T(720)))));
+}
+
+template <typename T>
+inline T seriesLimit();
+template <>
+inline float seriesLimit<float>()
+{
+    return 0.1f;
+}
+template <>
+inline double seriesLimit<double>()
+{
+    return 0.01;
+}
+
 template <typename T>
 inline void depositStep(T dt, T t, const Component<T>& c, T& p, T& d)
 {
@@ -76,16 +98,24 @@ inline void depositStep(T dt, T t, const Component<T>& c, T& p, T& d)
     }
     const T x = c.att * dt;
     T g;
+    T oneMinusG;
     T oneMinusE;
-    if (x > T(0)) {
-        oneMinusE = -std::expm1(-x);
-        g = oneMinusE / x;
-    } else {
+    if (!(x > T(0))) {
+        // no density or no attenuation: nothing is deposited, the flow passes
         oneMinusE = T(0);
         g = T(1);
+        oneMinusG = T(0);
+    } else if (x < seriesLimit<T>()) {
+        oneMinusE = -std::expm1(-x);
+        oneMinusG = oneMinusGSeries(x);
+        g = T(1) - oneMinusG;
+    } else {
+        oneMinusE = -std::expm1(-x);
+        g = oneMinusE / x;
+        oneMinusG = (x - oneMinusE) / x;
     }
     const T source = t * c.weight;
-    d += p * g + source * (T(1) - g);
+    d += p * g + source * oneMinusG;
     p = p * (T(1) - oneMinusE) + source * oneMinusE;
 }
 
