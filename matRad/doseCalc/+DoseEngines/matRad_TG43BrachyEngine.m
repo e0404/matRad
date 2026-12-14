@@ -45,10 +45,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             setDefaults@DoseEngines.matRad_DoseEngineBase(this);
 
             this.DistanceCutoff = 130;
-
-            this.doseGrid.resolution.x = 5;
-            this.doseGrid.resolution.y = 5;
-            this.doseGrid.resolution.z = 5;
+            this.TG43approximation = '2D';
         end
     end
 
@@ -78,64 +75,80 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
             matRad_cfg = MatRad_Config.instance();
 
-            seedPoints.x = single(stf.seedPoints.x);
-            seedPoints.y = single(stf.seedPoints.y);
-            seedPoints.z = single(stf.seedPoints.z);
+            if ~any(strcmp(this.TG43approximation,{'1D','2D'}))
+                matRad_cfg.dispError('TG43 Approximation ''%s'' not known!',this.TG43approximation);
+            end
 
-            [XGrid,YGrid,ZGrid] = meshgrid(dij.doseGrid.x,dij.doseGrid.y,dij.doseGrid.z);
-            dosePoints.x = single(reshape(XGrid,1,[]));
-            dosePoints.y = single(reshape(YGrid,1,[]));
-            dosePoints.z = single(reshape(ZGrid,1,[]));
+            % dose grid axes; dose points are ordered as in meshgrid(x,y,z),
+            % i.e. linear index over [numel(y) numel(x) numel(z)]
+            gx = single(dij.doseGrid.x(:));
+            gy = single(dij.doseGrid.y(:));
+            gz = single(dij.doseGrid.z(:));
+            gridDim = [numel(gy) numel(gx) numel(gz)];
+            numOfDosePoints = prod(gridDim);
 
-            matRad_cfg.dispInfo('\t computing distance transform... ');
+            seedX = single(stf.seedPoints.x);
+            seedY = single(stf.seedPoints.y);
+            seedZ = single(stf.seedPoints.z);
+            numOfSeeds = numel(seedX);
+
+            cutoff = single(this.DistanceCutoff);
+
+            matRad_cfg.dispInfo('\t computing dose-rate for TG43-%s within %g mm of each seed... ',this.TG43approximation,this.DistanceCutoff);
             startTime = tic;
 
-            DistanceMatrix = matRad_getDistanceMatrix(seedPoints,dosePoints);
+            % Only dose points inside a structure and within the distance
+            % cutoff of a seed are evaluated and stored, one sparse column
+            % per seed. This avoids
+            % building the full (dose points x seeds) distance and dose
+            % rate matrices.
+            doseCols = cell(1,numOfSeeds);
+            for s = 1:numOfSeeds
+                % bounding box of the cutoff sphere on the dose grid
+                ix = find(abs(gx - seedX(s)) <= cutoff);
+                iy = find(abs(gy - seedY(s)) <= cutoff);
+                iz = find(abs(gz - seedZ(s)) <= cutoff);
 
-            % ignore all distances > Cutoff for the following calculations to save time
-            Ignore = DistanceMatrix.dist > this.DistanceCutoff;
-            calcDistanceMatrix.x = DistanceMatrix.x(~Ignore);
-            calcDistanceMatrix.y = DistanceMatrix.y(~Ignore);
-            calcDistanceMatrix.z = DistanceMatrix.z(~Ignore);
-            calcDistanceMatrix.dist = DistanceMatrix.dist(~Ignore);
+                if isempty(ix) || isempty(iy) || isempty(iz)
+                    doseCols{s} = sparse(numOfDosePoints,1);
+                    continue;
+                end
 
+                [IY,IX,IZ] = ndgrid(iy,ix,iz);
 
-            % now all fields of calcDistanceMatrix are n x 1 arrays!
+                % distance vectors from seed to dose point
+                dist.x = gx(IX(:)) - seedX(s);
+                dist.y = gy(IY(:)) - seedY(s);
+                dist.z = gz(IZ(:)) - seedZ(s);
+                dist.dist = sqrt(dist.x.^2 + dist.y.^2 + dist.z.^2);
 
-            % update 
+                % keep dose points within the cutoff that belong to a
+                % structure (VdoseGridMask, set up in initDoseCalc)
+                linIx = IY(:) + (IX(:)-1)*gridDim(1) + (IZ(:)-1)*gridDim(1)*gridDim(2);
+                inside = dist.dist <= cutoff & this.VdoseGridMask(linIx);
+                dist.x = dist.x(inside);
+                dist.y = dist.y(inside);
+                dist.z = dist.z(inside);
+                dist.dist = dist.dist(inside);
+                linIx = linIx(inside);
+
+                switch this.TG43approximation
+                    case '1D'
+                        doseRate = this.getDoseRate1D_poly(this.machine,dist.dist);
+                    case '2D'
+                        theta = this.getThetaMatrix(stf.templateNormal,dist);
+                        doseRate = this.getDoseRate2D_poly(this.machine,dist.dist,theta);
+                end
+
+                doseCols{s} = sparse(double(linIx),1,double(doseRate),numOfDosePoints,1);
+
+                this.progressUpdate(s,numOfSeeds);
+            end
+
+            dij.physicalDose = {[doseCols{:}]};
+            clear doseCols;
+
             matRad_cfg.dispInfo('done in %f s!\n',toc(startTime));
-            this.progressUpdate(0.125,1);
-
-            if ~isfield(this,'propDoseCalc') || ~isfield(this,'TG43approximation')
-                this.TG43approximation = '2D';
-            end
-
-            if strcmp(this.TG43approximation,'2D')
-                matRad_cfg.dispInfo('\t computing angle for TG43-2D... ');
-                tmpTimer = tic;
-                [ThetaMatrix,~] = this.getThetaMatrix(stf.templateNormal,calcDistanceMatrix);
-                matRad_cfg.dispInfo('done in %f s!\n',toc(tmpTimer));
-            end
-
-            % update 
-            this.progressUpdate(0.25,1);
-
-            matRad_cfg.dispInfo('\t computing dose-rate for TG43-%s... ',this.TG43approximation);
-            tmpTimer = tic;
-            DoseRate = zeros(length(dosePoints.x),length(seedPoints.x));
-            switch this.TG43approximation
-                case '1D'
-                    DoseRate(~Ignore) = ...
-                        this.getDoseRate1D_poly(this.machine,calcDistanceMatrix.dist);
-                case '2D'
-                    DoseRate(~Ignore) = ...
-                        this.getDoseRate2D_poly(this.machine,calcDistanceMatrix.dist,ThetaMatrix);
-                otherwise
-                    matRad_cfg.dispError('TG43 Approximation ''%s'' not known!',this.TG43approximation);
-            end
-            matRad_cfg.dispInfo('done in %f s!\n',toc(tmpTimer));
-
-            dij.physicalDose = {DoseRate};
 
             % update waitbar, delete waitbar
             matRad_cfg.dispInfo('Brachytherapy dose calculation finished in %f s!\n',toc(startTime));
@@ -144,6 +157,29 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
     end
 
     methods ( Access = public )
+
+        function resultGUI = calcDoseForward(this,ct,cst,stf,w)
+            % Forward dose calculation for brachytherapy. The TG43 engine
+            % always computes the (small) seed influence matrix, the dose
+            % is then obtained by weighting it with the dwell times / seed
+            % strengths. The base class implementation relies on rays,
+            % which do not exist in a brachytherapy stf.
+            matRad_cfg = MatRad_Config.instance();
+
+            if nargin < 5 || isempty(w)
+                matRad_cfg.dispError('Brachytherapy forward dose calculation requires a weight vector w!');
+            end
+
+            if sum([stf.totalNumOfBixels]) ~= numel(w)
+                matRad_cfg.dispError('weighting does not match steering information');
+            end
+
+            dij = this.calcDoseInfluence(ct,cst,stf);
+
+            resultGUI   = matRad_calcCubes(w(:),dij,1);
+            resultGUI.w = w(:);
+            resultGUI   = orderfields(resultGUI);
+        end
 
         function dij = setCalcDose(this, ct, cst, stf)
             dij = this.calcDose(ct, cst, stf);
@@ -170,9 +206,11 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   output dimensions depend on the dimensions of air kerma strength
             %   Sk, normallyi in cGy*cm^2/h)
 
+            matRad_cfg = MatRad_Config.instance();
+
             % validate/ complete input arguments
             if ~isfield(machine.data,'AnisotropyFactorRadialDistance')
-                matRad_cfg.dispError('machine is missing field "AnisotropyFactorRadialDistance"...you might be trying to apply the TG43 2D formalism for basedata measured for 1D formalism')
+                matRad_cfg.dispError('machine is missing field "AnisotropyFactorRadialDistance"...you might be trying to apply the TG43 1D formalism for basedata measured for 2D formalism')
             end
             if ~isfield(machine.data,'AnisotropyFactorValue')
                 matRad_cfg.dispError('machine is missing field "AnisotropyFactorValue"')
@@ -188,7 +226,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
                 matRad_cfg.dispError('r contatins negative distances')
             end
             if ~isfield(machine.data,'SourceStrengthImplanted')
-                this.machine.data.SourceStrengthImplanted = 1;
+                machine.data.SourceStrengthImplanted = 1;
             end
 
             % arguments used during function
@@ -257,7 +295,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
             % validate/ complete input arguments
             if ~isfield(machine.data,'AnisotropyRadialDistances')
-                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"...you might be trying to apply the TG43 1D formalism for basedata measured for 2D formalism')
+                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"...you might be trying to apply the TG43 2D formalism for basedata measured for 1D formalism')
             end
             if ~isfield(machine.data,'AnisotropyPolarAngles')
                 matRad_cfg.dispError('machine is missing field "AnisotropyPolarAngles"')
@@ -520,6 +558,9 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             gL(r>rmax) = gLTab{2}(end) + ...
                 (gLTab{2}(end)-gLTab{2}(end-1)) / (gLTab{1}(end)-...
                 gLTab{1}(end-1)).*(r(r>rmax)-gLTab{1}(end));
+            % the linear extrapolation beyond the tabulated range may become
+            % negative for steeply falling radial dose functions (e.g. I-125)
+            gL = max(gL,0);
         end
 
         function F = anisotropyFunction2DInterp(r,thet,FTab)

@@ -517,7 +517,7 @@ classdef matRad_ViewingWidget < matRad_Widget
                     end
                     this.updateValues();
                     %doUpdate = this.checkUpdateNecessary({'pln_display','ct','cst','resultGUI','image_display'},evt);
-                    if  this.checkUpdateNecessary({'resultGUI','image_display','viewer_options','pln_angles'},evt)
+                    if  this.checkUpdateNecessary({'resultGUI','image_display','viewer_options','pln_angles','stf'},evt) % stf: brachy needles / seeds
                         this.updateIsoDoseLineCache();
                         this.UpdatePlot();
                     end
@@ -682,12 +682,14 @@ classdef matRad_ViewingWidget < matRad_Widget
             matRad_plotAxisLabels(handles.axesFig,ct,this.plane,this.slice,defaultFontSize);
             set(get(handles.axesFig,'Title'),'Color',matRad_cfg.gui.textColor);
 
-            if this.plotIsoCenter && this.typeOfPlot == 1 && ~isempty(pln) %get(handles.radioBtnIsoCenter,'Value') == 1
+            isBrachy = this.isBrachyPln(pln);
+
+            if this.plotIsoCenter && this.typeOfPlot == 1 && this.plnHasIsoCenter(pln) %get(handles.radioBtnIsoCenter,'Value') == 1
                 hIsoCenterCross = matRad_plotIsoCenterMarker(handles.axesFig,pln,ct,this.plane,this.slice);
             end
 
             if this.plotPlan && ~isempty(pln) %get(handles.radiobtnPlan,'value') == 1
-                matRad_plotProjectedGantryAngles(handles.axesFig,pln,ct,this.plane);
+                this.plotPlanOverlay(handles.axesFig,pln,ct);
             end
 
             %set axis ratio
@@ -708,7 +710,10 @@ classdef matRad_ViewingWidget < matRad_Widget
 
 
             %% profile plot
-            if this.typeOfPlot == 2 && exist('result','var')
+            profileMode = this.getProfileMode(isBrachy,exist('result','var'));
+            if strcmp(profileMode,'brachy')
+                l = this.plotBrachyProfileNote(handles.axesFig);
+            elseif strcmp(profileMode,'beam')
                 % set SAD
                 fileName = [pln.radiationMode '_' pln.machine];
                 try
@@ -1226,6 +1231,62 @@ classdef matRad_ViewingWidget < matRad_Widget
             this.updateLock=lockState;
         end
 
+        % True if the plan is a brachytherapy plan (no beams / isocenter)
+        function isBrachy = isBrachyPln(~,pln)
+            isBrachy = ~isempty(pln) && isfield(pln,'radiationMode') && strcmp(pln.radiationMode,'brachy');
+        end
+
+        % True if the plan defines an isocenter (not the case for brachytherapy)
+        function hasIso = plnHasIsoCenter(this,pln)
+            hasIso = ~isempty(pln) && ~this.isBrachyPln(pln) && isfield(pln,'propStf') && isfield(pln.propStf,'isoCenter');
+        end
+
+        % Plan overlay in the slice view: needles and seeds of the current
+        % stf for brachytherapy, projected gantry angles otherwise
+        function plotPlanOverlay(this,axesHandle,pln,ct)
+            if this.isBrachyPln(pln)
+                if this.typeOfPlot == 1 && evalin('base','exist(''stf'')')
+                    matRad_plotBrachySeedsSlice(axesHandle,evalin('base','stf'),ct,this.plane,this.slice);
+                end
+            elseif this.plnHasIsoCenter(pln)
+                matRad_plotProjectedGantryAngles(axesHandle,pln,ct,this.plane);
+            end
+        end
+
+        % Which profile plot to draw: 'none' (slice view or no result),
+        % 'brachy' (note only, no beam axis) or 'beam'
+        function profileMode = getProfileMode(this,isBrachy,hasResult)
+            if this.typeOfPlot ~= 2 || ~hasResult
+                profileMode = 'none';
+            elseif isBrachy
+                profileMode = 'brachy';
+            else
+                profileMode = 'beam';
+            end
+        end
+
+        % The profile plot follows the central axis of a beam, which does
+        % not exist for brachytherapy: show a note instead
+        function l = plotBrachyProfileNote(~,axesHandle)
+            matRad_cfg = MatRad_Config.instance();
+            cla(axesHandle,'reset');
+            set(axesHandle,'Color',matRad_cfg.gui.elementColor,'XColor',matRad_cfg.gui.textColor,'YColor',matRad_cfg.gui.textColor);
+            text(axesHandle,0.5,0.5,'Profile plot along the beam axis is not available for brachytherapy',...
+                'Units','normalized','HorizontalAlignment','center','Color',matRad_cfg.gui.textColor);
+            l = legend(axesHandle,'off');
+        end
+
+        % Voxel index [row col slice] of the target center of gravity, used
+        % as recentering point when the plan has no isocenter (brachytherapy).
+        % Falls back to the cube center if no target is defined.
+        function vCenter = getTargetCenterIndex(~,ct,cst)
+            try
+                vCenter = matRad_world2cubeIndex(matRad_getIsoCenter(cst,ct), ct);
+            catch
+                vCenter = round(ct.cubeDim./2);
+            end
+        end
+
         %update the Viewer
         function updateValues(this)
             lockState=this.updateLock;
@@ -1256,10 +1317,13 @@ classdef matRad_ViewingWidget < matRad_Widget
                     if isfield(pln,'propStf') && isfield(pln.propStf,'isoCenter')
                         this.vIsoCenter      = matRad_world2cubeIndex(pln.propStf.isoCenter(1,:), ct);
                     else
+                        % no isocenter (e.g. brachytherapy): use the target center for recentering
                         this.plotIsoCenter = false;
+                        this.vIsoCenter    = this.getTargetCenterIndex(ct,cst);
                     end
                 else
                     this.plotIsoCenter = false;
+                    this.vIsoCenter    = this.getTargetCenterIndex(ct,cst);
                 end
 
                  % set profile offset slider

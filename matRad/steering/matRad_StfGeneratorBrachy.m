@@ -39,6 +39,7 @@ classdef matRad_StfGeneratorBrachy < matRad_StfGeneratorBase
     methods (Access = protected)
         function initialize(this)
             this.initialize@matRad_StfGeneratorBase();
+            matRad_cfg = MatRad_Config.instance();
             if ~isa(this.multScen,'matRad_NominalScenario') && ~strcmp(this.multScen,'nomScen')
                 matRad_cfg.dispError('Brachy Therapy does only work with a single nominal scenario model!');
             end
@@ -99,6 +100,7 @@ classdef matRad_StfGeneratorBrachy < matRad_StfGeneratorBase
 
             %% meta info from pln
             stf.radiationMode = this.radiationMode;
+            stf.bixelWidth = this.bixelWidth; % template grid distance
             stf.numOfSeedsPerNeedle = this.needle.seedsNo;
             stf.numOfNeedles = sum(this.template.activeNeedles(:));
             stf.totalNumOfBixels = stf.numOfSeedsPerNeedle * stf.numOfNeedles; % means total number of seeds

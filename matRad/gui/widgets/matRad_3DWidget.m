@@ -187,7 +187,7 @@ classdef matRad_3DWidget < matRad_ViewingWidget
             end
 
             if this.plotPlan %get(handles.radiobtnPlan,'Value')
-                matRad_plotPlan3D(axesFig3D,pln,stf);
+                matRad_plotPlan3D(axesFig3D,pln,stf,ct);
             end
 
             xlim(ct.resolution.x/2 + ct.resolution.x*[1 ct.cubeDim(2)]);

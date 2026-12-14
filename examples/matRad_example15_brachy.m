@@ -200,14 +200,36 @@ dij = matRad_calcDoseInfluence(ct, cst, stf, pln);
 resultGUI = matRad_fluenceOptimization(dij, cst, pln);
 
 %% IV.1 Plot the Resulting Dose Slice
-% Let's plot the transversal iso-center dose slice
+% Let's plot a transversal dose slice through the seed closest to the
+% center of the target. On top, we show the needle positions (grey
+% circles) and the seeds / holding points (yellow dots) lying in this
+% slice using matRad_plotBrachySeedsSlice.
 
-slice = matRad_world2cubeIndex(matRad_getIsoCenter(cst, ct), ct);
-slice = slice(3);
+seeds = [stf.seedPoints.x' stf.seedPoints.y' stf.seedPoints.z'];
+[~, centerSeed] = min(sum((seeds - matRad_getIsoCenter(cst, ct)).^2, 2));
+seedIx = matRad_world2cubeIndex(seeds(centerSeed, :), ct); % [y x z] voxel index
+slice = seedIx(3);
 figure;
-imagesc(resultGUI.physicalDose(:, :, slice));
+hAxAxial = axes;
+imagesc(hAxAxial, resultGUI.physicalDose(:, :, slice));
 colorbar;
 colormap(jet);
+matRad_plotBrachySeedsSlice(hAxAxial, stf, ct, 3, slice);
+axis(hAxAxial, 'image');
+title(hAxAxial, 'axial dose slice with needles and seeds');
+
+%% IV.1 - sagittal view of the needles
+% In a sagittal slice the needles appear as lines along the z-axis
+% with the seeds placed at the chosen seed distance.
+sliceSag = seedIx(2);
+figure;
+hAxSag = axes;
+imagesc(hAxSag, squeeze(resultGUI.physicalDose(:, sliceSag, :)));
+colorbar;
+colormap(jet);
+matRad_plotBrachySeedsSlice(hAxSag, stf, ct, 2, sliceSag);
+axis(hAxSag, 'image');
+title(hAxSag, 'sagittal dose slice with needles and seeds');
 
 %% IV.2 Obtain dose statistics
 % Two more columns will be added to the cst structure depicting the DVH and

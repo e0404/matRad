@@ -1,4 +1,4 @@
-function matRad_plotPlan3D(axesHandle,pln,stf)
+function matRad_plotPlan3D(axesHandle,pln,stf,ct)
 % matRad function to visualize a plan in 3D 
 % Stf is optional for plotting more detailed field contours in 
 % visualization of the impinging beams.
@@ -6,6 +6,7 @@ function matRad_plotPlan3D(axesHandle,pln,stf)
 % call:
 %  rotMat = matRad_plotPlan3D(axesHandle,pln)
 %  rotMat = matRad_plotPlan3D(axesHandle,pln,stf)
+%  rotMat = matRad_plotPlan3D(axesHandle,pln,stf,ct)
 %
 % input:
 %   axesHandle: handle to the axes the plan should be visualized in.
@@ -14,6 +15,8 @@ function matRad_plotPlan3D(axesHandle,pln,stf)
 %               not empty, the function will use the ray position  
 %               information to plot more detailed field contours than with 
 %               pln only
+%   ct:         optional ct struct. Used for brachytherapy to transform
+%               the seed positions from world to cube coordinates
 %
 % output:
 %   -
@@ -39,6 +42,20 @@ if ishold(axesHandle)
 else
     wasHold = false;
     hold(axesHandle,'on');
+end
+
+% Brachytherapy: no beams, visualize needles and seed positions
+if isfield(pln,'radiationMode') && strcmp(pln.radiationMode,'brachy')
+    if nargin >= 3 && ~isempty(stf) && isfield(stf,'seedPoints')
+        if nargin < 4
+            ct = [];
+        end
+        plotBrachyNeedles3D(axesHandle,stf(1),ct);
+    end
+    if ~wasHold
+        hold(axesHandle,'off');
+    end
+    return;
 end
 
 if nargin < 3
@@ -189,4 +206,26 @@ if ~wasHold
     hold(axesHandle,'off');
 end
 
+end
+
+function plotBrachyNeedles3D(axesHandle, stf, ct)
+    % plots needles (first to last seed) and seed positions of a brachy stf;
+    % with a ct, seeds are transformed from world to cube coordinates
+    seeds = [stf.seedPoints.x(:) stf.seedPoints.y(:) stf.seedPoints.z(:)];
+    if ~isempty(ct)
+        seeds = matRad_world2cubeCoords(seeds, ct);
+    end
+    numNeedles = stf.numOfNeedles;
+    numSeeds   = stf.numOfSeedsPerNeedle;
+    if size(seeds, 1) == numNeedles * numSeeds
+        % seed points are ordered seed-wise -> needle x seed
+        X = reshape(seeds(:, 1), numNeedles, numSeeds);
+        Y = reshape(seeds(:, 2), numNeedles, numSeeds);
+        Z = reshape(seeds(:, 3), numNeedles, numSeeds);
+        for n = 1:numNeedles
+            line('XData', X(n, [1 end]), 'YData', Y(n, [1 end]), 'ZData', Z(n, [1 end]), ...
+                 'Parent', axesHandle, 'LineWidth', 1, 'Color', [0.6 0.6 0.6]);
+        end
+    end
+    plot3(axesHandle, seeds(:, 1), seeds(:, 2), seeds(:, 3), '.', 'MarkerSize', 10, 'Color', [1 0.84 0]);
 end
