@@ -142,6 +142,47 @@ The following properties of the pln struct can additionally be adjusted. If they
 
     Specifies the ssd density threshold. Default: *0.05* rel.
 
+The following fields configure the collapsed cone engine (``pln.propDoseCalc.engine = 'CCC'``, :class:`DoseEngines.matRad_PhotonCollapsedConeEngine`):
+
+**pln.propDoseCalc.kernelSettings**
+
+    Struct with the kernel and cone settings. Fields that are not given keep their default, unknown fields are ignored with a warning.
+
+    * ``database``: database of monoenergetic energy deposition kernels, as file or struct (see :func:`matRad_getCollapsedConeKernel`). Default: the water kernels in ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat``.
+    * ``numPolarAngles``: number of polar cone bins, must divide 48. Default: *12*.
+    * ``numAzimuthalAngles``: number of azimuthal cones per polar bin. Default: *8*.
+    * ``numScatterExponentials``: number of exponential terms of the scatter kernel (1 or 2). Default: *1*.
+    * ``scatterFitRadius``: largest radius included in the fit of the scatter kernel. Default: *200* mm.
+    * ``tilt``: polar axis of the cones, ``'beam'`` (beam axis) or ``'ray'`` (ray of each bixel). Default: *'beam'*.
+
+**pln.propDoseCalc.scatterCutOff**
+
+    Lateral margin of the transport sub-volume around the TERMA of each bixel; dose is stored within the maximum of this value and the geometric lateral cut-off. Default: *150* mm.
+
+**pln.propDoseCalc.normalizationDepth**
+
+    Depth of the absolute dose normalization to the machine depth dose. Default: *100* mm.
+
+**pln.propDoseCalc.hardeningCorrection**
+
+    Use the fitted depth dependent effective attenuation of the TERMA. Default: *true*.
+
+**pln.propDoseCalc.energySpectrum**
+
+    Photon energy spectrum used to combine the kernels, as struct with the bin centers ``energy`` [MeV] and the relative ``fluence`` per bin, or as EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum and a nominal energy of 6 MV currently use the 6 MV spectrum of ompMC (``thirdParty/ompMC/spectra/mohan6.spectrum``).
+
+**pln.propDoseCalc.beamForward**
+
+    Forward dose with a single transport of the weighted TERMA of all bixels of a beam (only with ``kernelSettings.tilt = 'beam'``). Default: *true*.
+
+**pln.propDoseCalc.useMex** / **pln.propDoseCalc.numThreads**
+
+    Use the compiled transport if available, and the number of OpenMP threads (*0*: default). Default: *true* / *0*.
+
+**pln.propDoseCalc.enableDijSampling** / **pln.propDoseCalc.dijSampling**
+
+    Lateral dij sampling as for the SVD pencil beam engine, see :func:`matRad_sampleDij`. Default: *true*.
+
 **pln.propOpt.defaultMaxIter**
 
     Specifies the number of maximum iterations. Default: *500*.
