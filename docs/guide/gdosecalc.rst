@@ -175,3 +175,81 @@ For the particle dose calculation, there are three main possibilities to speed u
 1. It is possible to reduce the spatial resolution of the dose calculation in the patient CT by downsampling the CT data upon import. If you do this as a post-processing step, be aware you need to adjust the binary segmentations in the cst cell array accordingly.
 2. You can increase the variable ``pln.propStf.bixelWidth`` in the :scpt:`matRad script <matRad.m>` which effectively reduces the number of pencil beams which have to be computed approximately quadratically.
 3. You can reduce the radius around the central ray where dose is computed by adjusting the :attr:`DoseEngines.matRad_PencilBeamEngineAbstract.dosimetricLateralCutOff` property.
+
+.. _brachy_dosecalc:
+
+Brachytherapy
+~~~~~~~~~~~~~
+
+For brachytherapy (``pln.radiationMode = 'brachy'``), matRad calculates the dose with the TG-43 formalism of the AAPM in the class :class:`DoseEngines.matRad_TG43BrachyEngine`. Every seed (a permanently implanted LDR seed or a dwell position of an HDR source) corresponds to one column of the dose influence matrix in the :ref:`dij struct <dij>`. A complete workflow is shown in ``examples/matRad_example15_brachy.m``.
+
+Seed geometry
+^^^^^^^^^^^^^
+
+:class:`matRad_StfGeneratorBrachy` places a needle template at the lower end of the target and distributes the seeds equidistantly along the needles. All needles, and therefore all seed axes, point in positive z direction.
+
+Dose calculation algorithm
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The dose rate is calculated for all pairs of seeds and voxels that are not further apart than ``DistanceCutoff``. The 2D formalism depends on the distance :math:`r` from the seed center and the polar angle :math:`\theta` to the seed axis (`Rivard et al. (2004) <https://doi.org/10.1118/1.1646040>`_, Eq. (1)):
+
+.. math::
+
+    \dot{D}(r,\theta) = S_K \, \Lambda \, \frac{G_L(r,\theta)}{G_L(r_0,\theta_0)} \, g_L(r) \, F(r,\theta), \qquad r_0 = 1\,\mathrm{cm}, \quad \theta_0 = 90^\circ
+
+The 1D formalism (Eq. (11) there) does not consider the orientation of the seed. It evaluates the geometry function at :math:`\theta_0` and replaces the 2D anisotropy function by the 1D anisotropy function :math:`\phi_{an}(r)`, also called anisotropy factor:
+
+.. math::
+
+    \dot{D}(r) = S_K \, \Lambda \, \frac{G_L(r,\theta_0)}{G_L(r_0,\theta_0)} \, g_L(r) \, \phi_{an}(r)
+
+Here, :math:`S_K` is the air-kerma strength, :math:`\Lambda` the dose-rate constant, :math:`G_L` the geometry function of a line source with the active length :math:`L`, and :math:`g_L` the radial dose function. The geometry function is calculated analytically. The other functions are tabulated in the :ref:`base data <basedata_brachy>` and evaluated as recommended in the supplement TG-43U1S1 (`Rivard et al. (2007) <https://doi.org/10.1118/1.2736790>`_):
+
+===================  ===============================  =============================================  =================================
+Function             Between tabulated values         Closer than tabulated                          Farther than tabulated
+===================  ===============================  =============================================  =================================
+:math:`g_L`          log-linear                       nearest value                                  exponential from last two values
+:math:`F`            bilinear in distance and angle   nearest distance                               nearest distance
+:math:`\phi_{an}`    log-linear                       solid angle average of the geometry function   nearest value
+===================  ===============================  =============================================  =================================
+
+- The extrapolation of :math:`\phi_{an}` to small distances follows Eq. (2) of the supplement in its corrected form, see the `erratum (2010) <https://doi.org/10.1118/1.3388848>`_. The equation is misprinted in the supplement itself.
+- If the polar angles of the table for :math:`F` end at or below 90°, the table is mirrored at the transverse plane, where :math:`F = 1`.
+- If the base data contains a fitted polynomial for :math:`F` (as ``brachy_HDR.mat`` does), it is used instead of the table.
+- Voxels inside the source capsule obtain the dose rate at the capsule surface, because the dose rate of a line source diverges at the source.
+
+Settings
+^^^^^^^^
+
+=============================================  ==================  ======================================================================
+Property                                       Default             Description
+=============================================  ==================  ======================================================================
+``pln.propStf.needle.seedDistance``            10                  distance between neighboring seeds on a needle in [mm]
+``pln.propStf.needle.seedsNo``                 6                   number of seeds per needle
+``pln.propStf.bixelWidth``                     5                   spacing of the template grid in [mm]
+``pln.propStf.template.type``                  ``'checkerboard'``  ``'checkerboard'`` or ``'manual'`` (requires ``template.activeNeedles``)
+``pln.propDoseCalc.TG43approximation``         ``'2D'``            ``'1D'`` or ``'2D'`` formalism
+``pln.propDoseCalc.DistanceCutoff``            130                 largest distance between seed and voxel in [mm]
+``pln.propDoseCalc.doseGrid.resolution``       5                   resolution of the dose grid in x, y and z direction in [mm]
+=============================================  ==================  ======================================================================
+
+.. code-block:: matlab
+
+    pln.radiationMode = 'brachy';
+    pln.machine = 'LDR';
+    pln.numOfFractions = 1;
+    pln.propStf.needle.seedDistance = 10;       % [mm]
+    pln.propStf.needle.seedsNo = 6;
+    pln.propDoseCalc.engine = 'TG43';
+    pln.propDoseCalc.DistanceCutoff = 100;      % [mm]
+
+.. note::
+
+    The dose influence matrix is currently always calculated with the 2D formalism, also if ``'1D'`` is requested. The 1D formalism is available through :meth:`DoseEngines.matRad_TG43BrachyEngine.getDoseRate1D_poly`.
+
+Approximations
+^^^^^^^^^^^^^^
+
+- The patient is treated as water. Tissue heterogeneities are not considered, and neither is the attenuation by other seeds, needles or applicators.
+- The dose influence matrix contains the dose rate of a seed with weight one in [cGy/h] for an air-kerma strength in [U] (1 U = 1 cGy cm²/h). The decay of the source is not considered. matRad interprets objectives in [Gy], so the optimized weights are relative values and not dwell times.
+- The dose changes steeply within a few millimeters of a seed, which the default dose grid does not resolve.

@@ -23,6 +23,11 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
         possibleRadiationModes = {'brachy'};
         name = 'TG43';
         shortName = 'TG43';
+
+        % TG-43 reference point (r0,theta0), fixed by the formalism: the dose-rate
+        % constant, g(r) and F(r,theta) in the base data are normalized to it
+        referenceRadius = 1         % r0 in cm
+        referencePolarAngle = 90    % theta0 in degree
     end
 
     properties
@@ -150,7 +155,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
         end
 
         function DoseRate = getDoseRate1D_poly(this,machine,r_mm)
-            % Calculation of radial dose Rate, interpolating using polynomes
+            % Calculation of the dose rate from interpolated TG43 consensus data
             %   1D dose rate formalism from Rivard et al. (2004): AAPM TG-43 update,
             %   page 639, Eq. 11:
             %
@@ -170,6 +175,8 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   output dimensions depend on the dimensions of air kerma strength
             %   Sk, normallyi in cGy*cm^2/h)
 
+            matRad_cfg = MatRad_Config.instance();
+
             % validate/ complete input arguments
             if ~isfield(machine.data,'AnisotropyFactorRadialDistance')
                 matRad_cfg.dispError('machine is missing field "AnisotropyFactorRadialDistance"...you might be trying to apply the TG43 2D formalism for basedata measured for 1D formalism')
@@ -188,7 +195,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
                 matRad_cfg.dispError('r contatins negative distances')
             end
             if ~isfield(machine.data,'SourceStrengthImplanted')
-                this.machine.data.SourceStrengthImplanted = 1;
+                machine.data.SourceStrengthImplanted = 1;
             end
 
             % arguments used during function
@@ -204,12 +211,6 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % L: length of line source in cm
             L = machine.data.ActiveSourceLength;
 
-            % r0: reference radius in cm
-            r0 = 1;
-
-            % thet0: standard angle in degree
-            theta0 = 90;
-
             % gLTab: Tabulated radial dose function \\ cell entry 1: radii; entry 2: values
             % radii in cm, values in units of g(r0)
             gLTab{1} = machine.data.RadialDoseDistance;
@@ -220,19 +221,28 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             PhiAnTab{1} = machine.data.AnisotropyFactorRadialDistance;
             PhiAnTab{2} = machine.data.AnisotropyFactorValue;
 
+            % capsule dimensions in cm, used to extrapolate PhiAn close to the source
+            capsule = [];
+            if all(isfield(machine.data, {'SourceDiameter', 'SourceLength'}))
+                capsule = [machine.data.SourceDiameter / 2, machine.data.SourceLength / 2];
+                % points inside the capsule are irrelevant, but the dose rate
+                % diverges for r -> 0: use the value at the capsule surface
+                r = max(r, capsule(1));
+            end
+
             % 1D formalism
             % according to Rivard et al.: AAPM TG-43 update Eq. (11)
             gL = this.radialDoseFunction(r,gLTab);
-            GL = this.geometryFunction(r,theta0,L);
-            GL0 = this.geometryFunction(r0,theta0,L);
-            PhiAn = this.anisotropyFactor1D(r,PhiAnTab, L);
+            GL = this.geometryFunction(r, this.referencePolarAngle, L);
+            GL0 = this.geometryFunction(this.referenceRadius, this.referencePolarAngle, L);
+            PhiAn = this.anisotropyFactor1D(r, PhiAnTab, L, capsule);
 
             DoseRate = Sk * lambda * GL./GL0 .* gL .* PhiAn;
 
         end
 
         function DoseRate = getDoseRate2D_poly(this,machine,r_mm,theta)
-            % Calculation of radial dose Rate, interpolating using polynomes
+            % Calculation of the dose rate from interpolated TG43 consensus data
             %   2D dose rate formalism from Rivard et al. (2004): AAPM TG-43 update,
             %   page 637, eq. 1
             %
@@ -303,12 +313,6 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % L: length of line source in cm
             L = machine.data.ActiveSourceLength;
 
-            % r0: standard radius in cm
-            r0 = 1;
-
-            % thet0: standard angle in degree
-            theta0 = 90;
-
             % gLTab: Tabulated radial dose function \\ cell entry 1: radii; entry 2: values
             % radii in cm, values in units of g(r0)
             gLTab{1} = machine.data.RadialDoseDistance;
@@ -321,14 +325,24 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             FTab{2} =machine.data.AnisotropyPolarAngles;
             FTab{3} = reshape(machine.data.AnisotropyFunctionValue, [numel(FTab{2}),numel(FTab{1})]);
 
+            % points inside the capsule are irrelevant, but the dose rate
+            % diverges at the source: use the value at the capsule surface
+            if all(isfield(machine.data, {'SourceDiameter', 'SourceLength'}))
+                capsule = [machine.data.SourceDiameter / 2, machine.data.SourceLength / 2];
+                [r, theta] = this.moveToCapsuleSurface(r, theta, capsule);
+            end
+
             % 2D formalism
             % according to Rivard et al.: AAPM TG-43 update p. 637 eq. (1)
             % call interpolate functions and calculate formalism
             gL = this.radialDoseFunction(r,gLTab);
             GL = this.geometryFunction(r,theta,L);
-            GL0 = this.geometryFunction(r0,theta0,L);
+            GL0 = this.geometryFunction(this.referenceRadius, this.referencePolarAngle, L);
             if isfield(machine.data,'AnisotropyPolynomial')
-                F = machine.data.AnisotropyPolynomial(r,theta);
+                % the polynomial is only valid within the tabulated distances,
+                % use the nearest tabulated distance beyond
+                rF = min(max(r, FTab{1}(1)), FTab{1}(end));
+                F = machine.data.AnisotropyPolynomial(rF, theta);
             else
                 F = DoseEngines.matRad_TG43BrachyEngine.anisotropyFunction2DInterp(r,theta,FTab);   % uses the Interp2 function for estimation of Anisotropy function ( Gamma(1mm,1%) pass rate 99.5%)
                 %    F = matRad_TG43BrachyEngine.anisotropyFunction2D(r,theta,FTab);   % uses the 5th order polynomial for estimation of Anisotropy function
@@ -373,35 +387,104 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
     end
 
     methods (Static)
-        function PhiAn = anisotropyFactor1D(r,PhiAnTab, L)
-            %   anisotropy function interpolates tabulated data
-            %   using fifth order polynomial and approximates small and large distances
-            %   according to Rivard et al.2007: Supplement to the 2004 update of the
-            %   AAPM Task Group No. 43 Report Eq. (2).
+        function PhiAn = anisotropyFactor1D(r, PhiAnTab, L, capsule)
+            %   1D anisotropy function (anisotropy factor) from tabulated data
+            %   according to Rivard et al. 2007: Supplement to the 2004 update of
+            %   the AAPM Task Group No. 43 Report, Sec. III.B:
+            %   log-linear interpolation between adjacent data points, nearest
+            %   neighbor for large distances and, for small distances,
+            %   extrapolation with the solid angle average of the line source
+            %   geometry function (Eq. (2), see comment).
             %   Normally called within matRad_TG43BrachyEngine.getDoseRate(...)
             %
             % call:
-            %   PhiAn = matRad_TG43BrachyEngine.anisotropyFactor1D(r,PhiAnTab, L)
+            %   PhiAn = matRad_TG43BrachyEngine.anisotropyFactor1D(r,PhiAnTab,L)
+            %   PhiAn = matRad_TG43BrachyEngine.anisotropyFactor1D(r,PhiAnTab,L,capsule)
             %
             % input:
             %   r:          array of radial distances in cm!
-            %   PhiAnTab:   tabulated consensus data of gL according to the following
-            %               cell structure:
+            %   PhiAnTab:   tabulated consensus data of PhiAn according to the
+            %               following cell structure:
             %               PhiAnTab{1} = AnisotropyFactorRadialDistance
             %               PhiAnTab{2} = AnisotropyFactorValue
+            %   L:          length of the line source in cm
+            %   capsule:    (optional) [radius, half length] of the source capsule
+            %               in cm. If given, polar angles inside the capsule do not
+            %               contribute to the extrapolation
             %
             % output:
-            %   PhiAn:      array of the same shape as r and thet containing the
+            %   PhiAn:      array of the same shape as r containing the
             %               interpolated and extrapolated values
-            rmin = PhiAnTab{1}(1);
-            rmax = PhiAnTab{1}(end);
-            p = polyfit(PhiAnTab{1},PhiAnTab{2},5);
+            %
+            % comment:
+            %   Eq. (2) is misprinted in the 2007 report, with G_L(r,theta0) in the
+            %   integrals. The form used here, the integral of G_L(r,theta) over the
+            %   solid angle relative to G_L(r,theta0), is the one given in the
+            %   erratum (Rivard et al. 2010, Med. Phys. 37(5), p. 2396) and
+            %   reproduces the values in Tables II and XII of the report.
+            if nargin < 4
+                capsule = [];
+            end
+
+            rTab = PhiAnTab{1}(:);
+            valueTab = PhiAnTab{2}(:);
+            rmin = rTab(1);
+            rmax = rTab(end);
+
             PhiAn = zeros(size(r));
-            PhiAn(r>=rmin & r<=rmax) = polyval(p,r(r>=rmin & r<=rmax));
-            PhiAn(r>rmax) = PhiAnTab{2}(end);
-            PhiAn(r<rmin) = PhiAnTab{2}(1).*(atan(L./2./r(r<rmin))./(L.*r(r<rmin)))./(atan(L./2./rmin)./(L.*rmin));
+            ix = r >= rmin & r <= rmax;
+            PhiAn(ix) = exp(interp1(rTab, log(valueTab), double(r(ix)), 'linear'));
+            PhiAn(r > rmax) = valueTab(end);
+
+            ix = r < rmin;
+            if any(ix(:))
+                relIntG = @(x) DoseEngines.matRad_TG43BrachyEngine.relativeSolidAngleIntegral(x, L, capsule);
+                PhiAn(ix) = valueTab(1) .* relIntG(double(r(ix))) ./ relIntG(rmin);
+            end
         end
 
+        function relIntG = relativeSolidAngleIntegral(r, L, capsule)
+            %   integral of the line source geometry function G_L(r,theta) over the
+            %   solid angle, divided by 4*pi and by its value G_L(r,90 deg) on the
+            %   transverse plane. Polar angles inside the capsule count as zero, the
+            %   normalization remains the full solid angle 4*pi
+            %
+            % call:
+            %   relIntG = matRad_TG43BrachyEngine.relativeSolidAngleIntegral(r,L,capsule)
+            %
+            % input:
+            %   r:          array of radial distances in cm
+            %   L:          length of the line source in cm
+            %   capsule:    [radius, half length] of the source capsule in cm or
+            %               empty. Closer than half the capsule length, only polar
+            %               angles outside of the capsule contribute
+            %
+            % output:
+            %   relIntG:    array of the same shape as r
+
+            % the report tabulates no data below 1 mm, where hardly any polar
+            % angles outside the capsule remain
+            r = max(r, 0.1);
+
+            % smallest polar angle outside of the capsule
+            thetaMin = zeros(size(r));
+            if ~isempty(capsule)
+                ix = r < capsule(2);
+                thetaMin(ix) = asin(min(capsule(1) ./ r(ix), 1));
+            end
+
+            % midpoint rule from thetaMin to 90 deg (symmetric to the transverse
+            % plane) in steps of at most 0.1 deg
+            numOfSteps = 900;
+            dTheta = (pi / 2 - thetaMin) ./ numOfSteps;
+            relIntG = zeros(size(r));
+            for i = 1:numOfSteps
+                theta = thetaMin + (i - 0.5) .* dTheta;
+                GL = DoseEngines.matRad_TG43BrachyEngine.geometryFunction(r, theta * 180 / pi, L);
+                relIntG = relIntG + GL .* sin(theta) .* dTheta;
+            end
+            relIntG = relIntG ./ DoseEngines.matRad_TG43BrachyEngine.geometryFunction(r, 90, L);
+        end
 
         function F = anisotropyFunction2D(r,thet,FTab)
             %  anisotropy function interpolates tabulated
@@ -483,23 +566,42 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % calculates beta from r[cm], theta [deg] and L[cm]
             % array inputs are allowed for theta
 
-            r1 = sqrt(r.^2 + (L/2)^2 - r.*L.*cosd(180 - theta)); % cos theorem
-            r2 = sqrt(r.^2 + (L/2)^2 - r.*L.*cosd(theta)); % cos theorem
-
-            beta1 = asin(sind(180-theta).*L/2./r1); % sine theorem
-            beta2 = asin(sind(theta).*L/2./r2); % sine theorem
-
-            beta = beta1 + beta2;
+            % angle between the lines to both ends of the source. atan2 gives the
+            % correct angle also for beta > 90 deg, i.e. for r < L/2
+            beta = atan2(L .* r .* sind(theta), r.^2 - L^2 / 4);
         end
 
-        function gL = radialDoseFunction(r,gLTab)
-            %   interpolates tabulated data using
-            %   fifth order polynomial and approximates small and large distances
-            %   according to Rivard et al.: AAPM TG-43 update, p.669, Eq. (C1).
-            %   Normally called within matRad_TG43BrachyEngine.TG43BrachyEngine.getDoseRate(...)
+        function [r, theta] = moveToCapsuleSurface(r, theta, capsule)
+            %   moves points inside the source capsule perpendicular to the source
+            %   axis onto the capsule surface
             %
             % call:
-            %   matRad_TG43BrachyEngine.TG43BrachyEngine.radialDoseFuncrion(r,gLTab)
+            %   [r,theta] = matRad_TG43BrachyEngine.moveToCapsuleSurface(r,theta,capsule)
+            %
+            % input:
+            %   r:          array of radial distances in cm
+            %   theta:      array of polar angles in degree
+            %   capsule:    [radius, half length] of the source capsule in cm
+            %
+            % output:
+            %   r, theta:   coordinates with the points inside the capsule moved
+            z = r .* cosd(theta);
+            ix = r .* sind(theta) < capsule(1) & abs(z) < capsule(2);
+            r(ix) = sqrt(capsule(1)^2 + z(ix).^2);
+            theta(ix) = atan2(capsule(1), z(ix)) * 180 / pi;
+        end
+
+        function gL = radialDoseFunction(r, gLTab)
+            %   radial dose function from tabulated data according to
+            %   Rivard et al. 2007: Supplement to the 2004 update of the AAPM Task
+            %   Group No. 43 Report, Sec. III.C:
+            %   log-linear interpolation between adjacent data points (Eq. (3)),
+            %   nearest neighbor for small distances and, for large distances,
+            %   exponential extrapolation of the last two data points (Eq. (4)).
+            %   Normally called within matRad_TG43BrachyEngine.getDoseRate(...)
+            %
+            % call:
+            %   gL = matRad_TG43BrachyEngine.radialDoseFunction(r,gLTab)
             %
             % input:
             %   r:      array of radial distances in cm!
@@ -511,28 +613,33 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % output:
             %   gL:     array of the same shape as r containing the interpolated
             %           and extrapolated values
-            rmin = gLTab{1}(1);
-            rmax = gLTab{1}(end);
-            polyCoefficients = polyfit(gLTab{1},gLTab{2},5);
+            rTab = gLTab{1}(:);
+            logTab = log(gLTab{2}(:));
+
             gL = zeros(size(r));
-            gL(r>=rmin & r<=rmax) = polyval(polyCoefficients,r(r>=rmin & r<=rmax));
-            gL(r<rmin) = gLTab{2}(1);
-            gL(r>rmax) = gLTab{2}(end) + ...
-                (gLTab{2}(end)-gLTab{2}(end-1)) / (gLTab{1}(end)-...
-                gLTab{1}(end-1)).*(r(r>rmax)-gLTab{1}(end));
+            ix = r >= rTab(1) & r <= rTab(end);
+            gL(ix) = exp(interp1(rTab, logTab, double(r(ix)), 'linear'));
+            gL(r < rTab(1)) = gLTab{2}(1);
+
+            ix = r > rTab(end);
+            slope = (logTab(end) - logTab(end - 1)) / (rTab(end) - rTab(end - 1));
+            gL(ix) = exp(logTab(end) + slope .* (double(r(ix)) - rTab(end)));
         end
 
-        function F = anisotropyFunction2DInterp(r,thet,FTab)
-            %   anisotropy function interpolates tabulated
-            %   data using interp2 ( interp technique TBD)
-            %   Normally called within matRad_TG43BrachyEngine.TG43BrachyEngine.getDoseRate(...)
+        function F = anisotropyFunction2DInterp(r, thet, FTab)
+            %   2D anisotropy function from tabulated data according to
+            %   Rivard et al. 2007: Supplement to the 2004 update of the AAPM Task
+            %   Group No. 43 Report, Sec. III.A: bilinear interpolation and
+            %   nearest neighbor outside of the tabulated distances.
+            %   Tables up to 90 deg at most are mirrored at the transverse plane.
+            %   Normally called within matRad_TG43BrachyEngine.getDoseRate(...)
             %
             % call:
-            %   F = matRad_TG43BrachyEngine.TG43BrachyEngine.anisotropyFunction2D(r,thet,FTab)
+            %   F = matRad_TG43BrachyEngine.anisotropyFunction2DInterp(r,thet,FTab)
             %
             % input:
             %   r:      array of radial distances in cm
-            %   thet:   array of azimuthal angles in ??
+            %   thet:   array of polar angles in degree
             %   FTab:   tabulated consensus data of F according to the
             %           following cell structure:
             %           FTab{1} = AnisotropyRadialDistances
@@ -542,24 +649,23 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % output:
             %   F:      array of the same shape as r and thet containing the
             %           interpolated and extrapolated values
-            [DataRGrid,DataThetGrid] = meshgrid(FTab{1},FTab{2});
+            rTab = FTab{1}(:)';
+            thetTab = FTab{2}(:);
+            valueTab = FTab{3};
 
+            if thetTab(end) <= 90
+                % the source is symmetric to the transverse plane, where the
+                % anisotropy function is normalized to 1
+                thet = min(thet, 180 - thet);
+                if thetTab(end) < 90
+                    thetTab(end + 1) = 90;
+                    valueTab(end + 1, :) = 1;
+                end
+            end
 
-            F = interp2(DataRGrid,DataThetGrid,FTab{3}, r, thet, 'linear',1.0);
-            % extrapolate for large and small values of r by taking the
-            % interpolation of the maximal tabulated value at this angle
-            % theta should be tabulated from 0?? to 180??
-
-
-            % rmin = FTab{1}(1);
-            % rmax = FTab{1}(end);
-            % 
-            % IndLarge = r > rmax;
-            % IndSmall = r < rmin;
-            % rmaxGrid = rmax*ones(sum(IndLarge(:)),1);
-            % rminGrid = rmin*ones(sum(IndSmall(:)),1);
-            % F(IndLarge) = interp2(DataRGrid,DataThetGrid,FTab{3},rmaxGrid,double(thet(IndLarge)));
-            % F(IndSmall) = interp2(DataRGrid,DataThetGrid,FTab{3},rminGrid,double(thet(IndSmall)));
+            r = min(max(r, rTab(1)), rTab(end));
+            thet = min(max(thet, thetTab(1)), thetTab(end));
+            F = interp2(rTab, thetTab, valueTab, r, thet, 'linear');
         end
 
     end
