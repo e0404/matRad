@@ -18,13 +18,41 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     % with matRad_assignPropertiesFromStruct); constants that are not part
     % of the stored struct are protected.
     %
-    % Spectra without own off-axis data can be softened off axis with the
-    % property offAxisSoftening: with type 'hvl', the energies of the central
-    % axis spectrum are scaled by s(theta) = (<mu(0)>/<mu(theta)>)^(1/nu)
-    % with the ratio of the mean attenuation coefficients of water given as
-    % a polynomial in theta [deg] fitted to half-value layer measurements
-    % (Fippel et al 2003, equations 15 to 21). This is a photon attenuation
-    % model and is only available for photon spectra.
+    % The parameters of a spectrum describe the central axis. Spectra
+    % without own off-axis data can be softened off axis with the property
+    % offAxisSoftening, a struct with the field type:
+    %   'none':     no off-axis variation (default)
+    %   'hvl':      the energies of the central axis spectrum are scaled by
+    %               s(theta) = (<mu(0)>/<mu(theta)>)^(1/nu) with the ratio of
+    %               the mean attenuation coefficients of water given as a
+    %               polynomial in theta [deg] fitted to half-value layer
+    %               measurements (Fippel et al 2003, equations 15 to 21),
+    %               see softeningFactor
+    %   'filter':   the central axis spectrum is filtered by an effective
+    %               mass thickness t(r) [g/cm^2] of material ('aluminium',
+    %               default, or 'tungsten'), p(E, r) = p(E, 0)
+    %               exp(-mu(E) t(r)) with the mass attenuation coefficients
+    %               of Ali and Rogers (2012, table 3). t is given on radial
+    %               knots radius [mm] in the plane referenceDistance from
+    %               the source (radius(1) = 0, massThickness(1) = 0),
+    %               interpolated linearly and held constant beyond the last
+    %               knot. A flattened beam softens off axis, t < 0. For
+    %               Ali-Rogers spectra the 'aluminium' filter is exact,
+    %               c2(r)^2 = c2^2 + t(r) [2]; for other spectra the
+    %               transmission is integrated over each bin and held at
+    %               its value at 0.1 MeV below 0.1 MeV, since a negative
+    %               thickness amplifies low energies without bound.
+    % Both are photon attenuation models and only available for photon
+    % spectra.
+    %
+    % Besides the spectrum at an off-axis angle, every spectrum provides
+    % its reference spectrum (getReferenceSpectrum, or getBinnedSpectrum
+    % with offAxisAngle 'reference'): the fluence-weighted average over the
+    % disc of radius referenceRadius in the plane referenceDistance from the
+    % source, by default the central 100 cm^2 at 100 cm in which Ali and
+    % Rogers scored their spectra [2]. Without off-axis variation it equals
+    % the central axis spectrum. A dose engine can use the spectrum at each
+    % off-axis angle or the reference spectrum for the whole field.
     %
     % Every spectrum states what it describes:
     %   particle:       one of particleTypes(), default 'photon'. Subclasses
@@ -39,8 +67,13 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     %   planeDistance:  distance [mm] of the plane from the source along the
     %                   central axis, empty if not given
     %
+    % Radial positions (the knots of the 'filter' model and the reference
+    % disc) are given in the plane referenceDistance [mm] from the source,
+    % default 1000 mm, independently of the plane of the spectrum.
+    %
     % References
     %   [1] Fippel et al, Med. Phys. 30, 301 (2003)
+    %   [2] Ali, Rogers, Phys. Med. Biol. 57, 31 (2012)
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -62,10 +95,18 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     end
 
     properties
-        offAxisSoftening = struct('type', 'none') % off-axis softening model, see softeningFactor
+        offAxisSoftening = struct('type', 'none') % off-axis softening model ('none', 'hvl' or 'filter'), see the class description
         particle = 'photon' % particle type of the spectrum, one of particleTypes()
         plane = 'unspecified' % plane in which the spectrum is defined, one of planeNames()
         planeDistance = [] % distance [mm] of the plane from the source along the central axis, empty: not given
+        referenceRadius = 56.418958354775630 % radius [mm] of the reference disc, sqrt(100 cm^2 / pi)
+        referenceDistance = 1000 % distance [mm] from the source of the plane of the reference disc and the radial knots
+    end
+
+    properties (Constant, Access = protected)
+        numReferenceRings = 64 % number of equal-area rings of the reference average
+        minFilterEnergy = 0.1 % energy [MeV] below which the generic 'filter' transmission is held constant
+        maxFilterPieceWidth = 0.01 % largest energy interval [MeV] with one transmission in the generic 'filter' model
     end
 
     % Octave cannot parse abstract method declarations outside of @-folders,
@@ -107,8 +148,21 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             this.planeDistance = double(value);
         end
 
+        function set.referenceRadius(this, value)
+            this.referenceRadius = matRad_FluenceSpectrum.checkPositiveScalar(value, 'referenceRadius');
+        end
+
+        function set.referenceDistance(this, value)
+            this.referenceDistance = matRad_FluenceSpectrum.checkPositiveScalar(value, 'referenceDistance');
+        end
+
+        function set.offAxisSoftening(this, value)
+            this.offAxisSoftening = matRad_FluenceSpectrum.checkSofteningModel(value);
+        end
+
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
-            % Returns the binned spectrum at an off-axis angle
+            % Returns the binned spectrum at an off-axis angle, or the
+            % reference spectrum
             %
             % call:
             %   spectrum = this.getBinnedSpectrum()
@@ -117,7 +171,9 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             %
             % input:
             %   offAxisAngle:   angle [deg] between the ray and the central
-            %                   axis. Default: 0
+            %                   axis, or 'reference' for the reference
+            %                   spectrum (see getReferenceSpectrum).
+            %                   Default: 0
             %   energyEdges:    bin edges [MeV]. Default: the native binning
             %                   of the spectrum
             %
@@ -131,29 +187,85 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             if nargin < 2 || isempty(offAxisAngle)
                 offAxisAngle = 0;
             end
-            if nargin < 3 || isempty(energyEdges)
-                energyEdges = this.defaultEnergyEdges();
+            if nargin < 3
+                energyEdges = [];
             end
-            energyEdges = double(energyEdges(:)');
-            if numel(energyEdges) < 2 || any(diff(energyEdges) <= 0) || energyEdges(1) < 0
-                matRad_cfg.dispError('Energy bin edges must be non-negative and strictly increasing.');
+            if ischar(offAxisAngle) && strcmp(offAxisAngle, 'reference')
+                spectrum = this.getReferenceSpectrum(energyEdges);
+                return
             end
-            if ~isscalar(offAxisAngle) || ~isfinite(offAxisAngle) || offAxisAngle < 0
-                matRad_cfg.dispError('The off-axis angle must be a non-negative scalar [deg].');
+            if ~isnumeric(offAxisAngle) || ~isscalar(offAxisAngle) || ~isfinite(offAxisAngle) || offAxisAngle < 0
+                matRad_cfg.dispError('The off-axis angle must be a non-negative scalar [deg] or ''reference''.');
             end
+            energyEdges = this.checkEnergyEdges(energyEdges);
+            spectrum = this.binnedSpectrumStruct(energyEdges, this.binFluence(energyEdges, double(offAxisAngle)), double(offAxisAngle));
+        end
 
-            fluence = this.binFluence(energyEdges, offAxisAngle);
-            fluence = max(double(fluence(:)'), 0);
-            if ~(sum(fluence) > 0)
-                matRad_cfg.dispError('The %s spectrum has no fluence within %g to %g MeV.', this.name, energyEdges(1), energyEdges(end));
+        function spectrum = getReferenceSpectrum(this, energyEdges, fluenceProfile)
+            % Returns the reference spectrum: the fluence-weighted average
+            % of the normalized spectra over the disc of radius
+            % referenceRadius in the plane referenceDistance from the source
+            %
+            % call:
+            %   spectrum = this.getReferenceSpectrum()
+            %   spectrum = this.getReferenceSpectrum(energyEdges)
+            %   spectrum = this.getReferenceSpectrum(energyEdges, fluenceProfile)
+            %
+            % input:
+            %   energyEdges:    bin edges [MeV]. Default: the native binning
+            %                   of the spectrum
+            %   fluenceProfile: (optional) function handle returning the
+            %                   relative (planar) fluence Phi(r) at radii r
+            %                   [mm] in the plane referenceDistance, e.g. an
+            %                   in-air profile with horns. Default: uniform
+            %
+            % output:
+            %   spectrum:       struct as returned by getBinnedSpectrum, with
+            %                   offAxisAngle 'reference'
+            %
+            % The disc is divided into numReferenceRings rings of equal area,
+            % each represented by the spectrum at its area midpoint.
+            % Without off-axis variation the reference spectrum is the
+            % central axis spectrum.
+            matRad_cfg = MatRad_Config.instance();
+            if nargin < 2
+                energyEdges = [];
             end
-            spectrum = struct('energyEdges', energyEdges, 'energy', this.binCenters(energyEdges), ...
-                              'fluence', fluence / sum(fluence), 'offAxisAngle', offAxisAngle, ...
-                              'particle', this.particle, 'plane', this.plane, 'planeDistance', this.planeDistance);
+            energyEdges = this.checkEnergyEdges(energyEdges);
+            if ~this.hasOffAxisModel()
+                spectrum = this.binnedSpectrumStruct(energyEdges, this.binFluence(energyEdges, 0), 'reference');
+                return
+            end
+            ringEdges = this.referenceRadius * sqrt((0:this.numReferenceRings) / this.numReferenceRings);
+            radii = sqrt(0.5 * (ringEdges(1:end - 1).^2 + ringEdges(2:end).^2));
+            if nargin < 3 || isempty(fluenceProfile)
+                weights = ones(size(radii));
+            elseif isa(fluenceProfile, 'function_handle')
+                weights = double(fluenceProfile(radii));
+            else
+                matRad_cfg.dispError('The fluence profile must be a function handle of the radius [mm].');
+            end
+            if ~isequal(size(weights), size(radii)) || any(~isfinite(weights) | weights < 0) || ~(sum(weights) > 0)
+                matRad_cfg.dispError('The fluence profile must return finite non-negative values, not all zero.');
+            end
+            % each ring is normalized over its full energy range, so that
+            % cropping the requested bins does not change the ring weights
+            defaultEdges = this.defaultEnergyEdges();
+            fullRange = [min(defaultEdges(1), energyEdges(1)) max(defaultEdges(end), energyEdges(end))];
+            angles = atand(radii / this.referenceDistance);
+            fluence = zeros(1, numel(energyEdges) - 1);
+            for k = find(weights > 0)
+                ringTotal = sum(this.binFluence(fullRange, angles(k)));
+                if ringTotal > 0
+                    fluence = fluence + weights(k) / ringTotal * max(double(this.binFluence(energyEdges, angles(k))), 0);
+                end
+            end
+            spectrum = this.binnedSpectrumStruct(energyEdges, fluence, 'reference');
         end
 
         function energy = meanEnergy(this, offAxisAngle, energyEdges)
-            % Fluence weighted mean energy [MeV] at an off-axis angle
+            % Fluence weighted mean energy [MeV] at an off-axis angle [deg]
+            % or of the reference spectrum (offAxisAngle 'reference')
             if nargin < 2
                 offAxisAngle = 0;
             end
@@ -174,22 +286,36 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % converted with mu(E) ~ E^(-exponent), theta is limited to
             % maxAngle. Defaults (Fippel et al 2003): coefficients
             % [1 0.00181 0.00202 -0.0000942], exponent 0.45, maxAngle 15.
+            % The 'filter' model does not scale energies, see
+            % filterThickness.
             matRad_cfg = MatRad_Config.instance();
             model = this.offAxisSoftening;
-            if isempty(model) || ~isfield(model, 'type') || strcmp(model.type, 'none')
+            if strcmp(model.type, 'none')
                 s = ones(size(offAxisAngle));
                 return
             end
             if ~strcmp(model.type, 'hvl')
-                matRad_cfg.dispError('Unknown off-axis softening model ''%s'', use ''none'' or ''hvl''.', model.type);
+                matRad_cfg.dispError('The softening factor is defined for the ''hvl'' off-axis softening model only, not for ''%s''.', model.type);
             end
-            if ~strcmp(this.particle, 'photon')
-                matRad_cfg.dispError('The half-value layer softening model applies to photon spectra only, not to %s spectra.', this.particle);
-            end
+            this.checkPhotonModel();
             model = this.completeHvlSoftening(model);
             theta = min(max(offAxisAngle, 0), model.maxAngle);
             ratio = polyval(fliplr(model.coefficients), theta);
             s = ratio.^(-1 / model.exponent);
+        end
+
+        function t = filterThickness(this, offAxisAngle)
+            % Effective mass thickness t [g/cm^2] of the 'filter' off-axis
+            % softening model at the off-axis angle theta [deg], zero for
+            % the other models
+            model = this.offAxisSoftening;
+            if ~strcmp(model.type, 'filter')
+                t = zeros(size(offAxisAngle));
+                return
+            end
+            this.checkPhotonModel();
+            r = this.referenceDistance * tand(min(abs(offAxisAngle), 89.9));
+            t = interp1(model.radius, model.massThickness, min(r, model.radius(end)), 'linear');
         end
 
         function writeEgsnrcSpectrum(this, fileName, offAxisAngle, energyEdges)
@@ -212,7 +338,12 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             if ~isempty(this.planeDistance)
                 plane = sprintf('%s at %g mm', plane, this.planeDistance);
             end
-            fprintf(fid, '%s, %s, plane %s, %g deg off axis (matRad)\n', this.name, this.particle, plane, offAxisAngle);
+            if ischar(spectrum.offAxisAngle)
+                position = sprintf('reference disc r <= %g mm at %g mm', this.referenceRadius, this.referenceDistance);
+            else
+                position = sprintf('%g deg off axis', spectrum.offAxisAngle);
+            end
+            fprintf(fid, '%s, %s, plane %s, %s (matRad)\n', this.name, this.particle, plane, position);
             fprintf(fid, '%d, %.8g, 0\n', numel(spectrum.fluence), spectrum.energyEdges(1));
             fprintf(fid, '%.8g, %.10g\n', [spectrum.energyEdges(2:end); spectrum.fluence]);
         end
@@ -235,10 +366,80 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
 
         function fluence = binFluence(this, energyEdges, offAxisAngle)
             % Unnormalized fluence per bin at an off-axis angle. The
-            % default scales the energies of the central axis spectrum by
-            % the softening factor s: p(E, theta) = p(E / s, 0) / s
+            % default applies offAxisSoftening to the central axis
+            % spectrum: 'hvl' scales the energies by the softening factor
+            % s, p(E, theta) = p(E / s, 0) / s, 'filter' multiplies with the
+            % transmission of the mass thickness t(theta)
+            if strcmp(this.offAxisSoftening.type, 'filter')
+                t = this.filterThickness(offAxisAngle);
+                if t == 0
+                    fluence = this.centralAxisBinFluence(energyEdges);
+                else
+                    fluence = this.filteredBinFluence(energyEdges, this.offAxisSoftening.material, t);
+                end
+                return
+            end
             s = this.softeningFactor(offAxisAngle);
             fluence = this.centralAxisBinFluence(energyEdges / s);
+        end
+
+        function fluence = filteredBinFluence(this, energyEdges, material, massThickness)
+            % Central axis fluence per bin filtered by massThickness
+            % [g/cm^2] of material. The bins are split into pieces of at
+            % most maxFilterPieceWidth, each weighted with the transmission
+            % at its center; below minFilterEnergy the transmission is held
+            % constant. Subclasses with an analytical filtration override
+            % this.
+            numPieces = max(1, ceil(diff(energyEdges) / this.maxFilterPieceWidth));
+            pieceBin = repelem(1:numel(numPieces), numPieces);
+            pieceNumber = (1:sum(numPieces)) - repelem(cumsum(numPieces) - numPieces, numPieces);
+            pieceWidth = diff(energyEdges) ./ numPieces;
+            pieceEdges = [energyEdges(pieceBin) + (pieceNumber - 1) .* pieceWidth(pieceBin) energyEdges(end)];
+            pieceCenters = max(0.5 * (pieceEdges(1:end - 1) + pieceEdges(2:end)), this.minFilterEnergy);
+            transmission = exp(-matRad_FluenceSpectrum.massAttenuation(material, pieceCenters) * massThickness);
+            pieceFluence = double(this.centralAxisBinFluence(pieceEdges)) .* transmission;
+            fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(numPieces) 1])';
+        end
+
+        function tf = hasOffAxisModel(this)
+            % True if the spectrum varies with the off-axis angle;
+            % subclasses with own off-axis data extend this
+            tf = ~strcmp(this.offAxisSoftening.type, 'none');
+        end
+
+        function checkPhotonModel(this)
+            % Raises an error if an attenuation based softening model is
+            % used for a spectrum of other particles than photons
+            if ~strcmp(this.particle, 'photon')
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The ''%s'' off-axis softening model applies to photon spectra only, not to %s spectra.', ...
+                                     this.offAxisSoftening.type, this.particle);
+            end
+        end
+
+        function energyEdges = checkEnergyEdges(this, energyEdges)
+            % Returns the requested bin edges as row vector, or the default
+            % edges if empty
+            if isempty(energyEdges)
+                energyEdges = this.defaultEnergyEdges();
+            end
+            energyEdges = double(energyEdges(:)');
+            if numel(energyEdges) < 2 || any(diff(energyEdges) <= 0) || energyEdges(1) < 0
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('Energy bin edges must be non-negative and strictly increasing.');
+            end
+        end
+
+        function spectrum = binnedSpectrumStruct(this, energyEdges, fluence, offAxisAngle)
+            % Normalizes the fluence and assembles the spectrum struct
+            fluence = max(double(fluence(:)'), 0);
+            if ~(sum(fluence) > 0)
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The %s spectrum has no fluence within %g to %g MeV.', this.name, energyEdges(1), energyEdges(end));
+            end
+            spectrum = struct('energyEdges', energyEdges, 'energy', this.binCenters(energyEdges), ...
+                              'fluence', fluence / sum(fluence), 'offAxisAngle', offAxisAngle, ...
+                              'particle', this.particle, 'plane', this.plane, 'planeDistance', this.planeDistance);
         end
 
         function energy = binCenters(this, energyEdges) %#ok<INUSL>
@@ -354,6 +555,72 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             if ~ischar(value) || ~any(strcmp(value, options))
                 matRad_cfg = MatRad_Config.instance();
                 matRad_cfg.dispError('The spectrum %s must be one of: %s.', propertyName, strjoin(options, ', '));
+            end
+        end
+
+        function value = checkPositiveScalar(value, propertyName)
+            % Returns value as double if it is a positive finite scalar,
+            % else raises an error naming the property
+            if ~(isnumeric(value) && isscalar(value) && isreal(value) && isfinite(value) && value > 0)
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The spectrum %s must be a positive distance [mm].', propertyName);
+            end
+            value = double(value);
+        end
+
+        function model = checkSofteningModel(model)
+            % Checks an off-axis softening model (see the class
+            % description); empty gives type 'none', a 'filter' model
+            % without material uses 'aluminium'
+            matRad_cfg = MatRad_Config.instance();
+            if isempty(model)
+                model = struct('type', 'none');
+            end
+            if ~isstruct(model) || ~isscalar(model) || ~isfield(model, 'type')
+                matRad_cfg.dispError('The off-axis softening model must be a struct with the field type.');
+            end
+            model.type = matRad_FluenceSpectrum.checkOption(model.type, {'none', 'hvl', 'filter'}, 'offAxisSoftening type');
+            if ~strcmp(model.type, 'filter')
+                return
+            end
+            if ~isfield(model, 'material') || isempty(model.material)
+                model.material = 'aluminium';
+            end
+            model.material = matRad_FluenceSpectrum.checkOption(model.material, {'aluminium', 'tungsten'}, 'offAxisSoftening material');
+            if ~isfield(model, 'radius') || ~isfield(model, 'massThickness')
+                matRad_cfg.dispError('The ''filter'' off-axis softening model needs the fields radius [mm] and massThickness [g/cm^2].');
+            end
+            radius = double(model.radius(:)');
+            massThickness = double(model.massThickness(:)');
+            valid = isnumeric(model.radius) && isnumeric(model.massThickness) && numel(radius) >= 2 && ...
+                numel(massThickness) == numel(radius) && all(isfinite([radius massThickness])) && ...
+                radius(1) == 0 && all(diff(radius) > 0) && massThickness(1) == 0;
+            if ~valid
+                matRad_cfg.dispError(['The ''filter'' off-axis softening model needs at least two increasing radii [mm] starting at 0 ' ...
+                                      'and one finite mass thickness [g/cm^2] per radius, zero on the central axis.']);
+            end
+            model.radius = radius;
+            model.massThickness = massThickness;
+        end
+
+        function mu = massAttenuation(material, energy)
+            % Mass attenuation coefficient [cm^2/g] of 'aluminium' (1.56 keV
+            % to 30 MeV) or 'tungsten' (69.5 keV to 30 MeV) at the photon
+            % energies [MeV], parameterizations of Ali and Rogers (2012,
+            % table 3)
+            switch material
+                case 'aluminium'
+                    a = [6.107e-2 1.694e-2 -2.390e-3 3.116e-4 5.286e-4 2.507e-5];
+                    b = [1 7.769e-1 2.434e-1 3.838e-2 3.042e-3 9.686e-5];
+                    x = log(energy);
+                    mu = polyval(fliplr(a), x) ./ polyval(fliplr(b), x);
+                case 'tungsten'
+                    a = [6.575 -3.623e1 -1.578];
+                    b = [1 9.667 7.132e-1 -3.778e-4];
+                    mu = exp(polyval(fliplr(a), energy) ./ polyval(fliplr(b), energy));
+                otherwise
+                    matRad_cfg = MatRad_Config.instance();
+                    matRad_cfg.dispError('No mass attenuation coefficients for ''%s'', use ''aluminium'' or ''tungsten''.', material);
             end
         end
 

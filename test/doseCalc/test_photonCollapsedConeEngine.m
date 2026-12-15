@@ -48,7 +48,7 @@ spectrum = struct('energy', 1, 'fluence', 1);
 function spectrum = helper_genericSpectrum()
 machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
 spectrum = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
-spectrum = spectrum.getBinnedSpectrum(0);
+spectrum = spectrum.getReferenceSpectrum();
 
 function helper_assertSameSpectrum(spectrum, expected)
 % compares the central axis binned spectra of two spectrum objects
@@ -323,6 +323,17 @@ engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
 binned = pln.propDoseCalc.energySpectrum.getBinnedSpectrum(0);
 assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, binned.fluence, 'relative', 1e-12);
+
+% the kernel uses the reference spectrum, which differs from the central
+% axis spectrum if the spectrum is softened off axis
+softened = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+softened.offAxisSoftening = struct('type', 'filter', 'radius', [0 100], 'massThickness', [0 -10]);
+pln.propDoseCalc.energySpectrum = softened;
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+reference = softened.getReferenceSpectrum();
+assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, reference.fluence, 'relative', 1e-12);
+assertFalse(isequal(reference.fluence, softened.getBinnedSpectrum(0).fluence));
 
 pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);

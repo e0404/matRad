@@ -63,7 +63,15 @@ The field ``type`` selects the spectrum class by its short name, the remaining f
 * ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical photon spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
 * ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form for photon spectra of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
 
-All types accept ``offAxisSoftening``. With ``struct('type', 'hvl')`` the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), which is the default of the ``'fippel'`` type. The half-value layer model is a photon attenuation model and cannot be used for other particles.
+The parameters describe the central axis. All types accept ``offAxisSoftening``, a struct with the field ``type``:
+
+* ``'none'`` (default): no off-axis variation.
+* ``'hvl'``: the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), the default of the ``'fippel'`` type.
+* ``'filter'``: the central axis spectrum is filtered by an effective mass thickness :math:`t(r)` [g/cm²] of ``material`` (``'aluminium'``, default, or ``'tungsten'``; attenuation coefficients of Ali and Rogers 2012), :math:`p(E, r) = p(E, 0)\, e^{-\mu(E) t(r)}`. :math:`t` is given in ``massThickness`` on the radial knots ``radius`` [mm], both starting at zero, interpolated linearly and held constant beyond the last knot. A flattened beam softens off axis, :math:`t < 0`. For the ``'aliRogers'`` type an aluminium thickness is exact, :math:`c_2(r)^2 = c_2^2 + t(r)`.
+
+Both models are photon attenuation models and cannot be used for other particles.
+
+Every spectrum also provides its reference spectrum (``getReferenceSpectrum``, or ``getBinnedSpectrum('reference')``): the fluence-weighted average of the spectra over the disc of radius ``referenceRadius`` [mm] (default 56.42 mm, i.e. 100 cm²) in the plane ``referenceDistance`` [mm] (default 1000 mm) from the source, where Ali and Rogers scored their spectra. An in-air fluence profile can be passed as weight. Without off-axis variation the reference spectrum is the central axis spectrum. ``radius`` of the ``'filter'`` model is given in the same plane. A dose engine can thus use the spectrum at each off-axis angle or the reference spectrum for the whole field; the collapsed cone engine builds its kernel from the reference spectrum.
 
 All types also accept three fields that state what the spectrum describes:
 
@@ -71,7 +79,9 @@ All types also accept three fields that state what the spectrum describes:
 * ``plane``: where the spectrum is defined: ``'unspecified'`` (default), ``'target'`` (below the target, before the flattening filter), ``'preCollimator'`` (after the flattening filter, if any, and before the jaws and the MLC; the measurable spectrum of the open beam) or ``'phantomSurface'`` (in the collimated field at the phantom surface).
 * ``planeDistance``: distance [mm] of that plane from the source along the central axis, empty if not given.
 
-The presets of ``matRad_PhotonSpectrumAliRogers.fromPreset`` are ``'phantomSurface'`` spectra at 1000 mm (central 100 cm² of a 40 x 40 cm² field at 100 cm SSD). The collapsed cone engine accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra.
+The presets of ``matRad_PhotonSpectrumAliRogers.fromPreset`` are ``'phantomSurface'`` spectra at 1000 mm (central 100 cm² of a 40 x 40 cm² field at 100 cm SSD); they have no off-axis softening, so their central axis and reference spectra are equal. The collapsed cone engine accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra.
+
+``photons_Generic.mat`` contains an ``'aliRogers'`` ``'preCollimator'`` spectrum of the focal photons of a Siemens PRIMUS 6 MV beam after the flattening filter, fitted to the IAEA phase space ``SIEMENS_PRIMUS_6mv_20x20`` (:math:`E_e` = 6.2702 MeV, :math:`c_1` = 1.0647, :math:`c_2` = 5.3241, :math:`c_3` = -0.7384, :math:`c_4` = 0.01536 MeV on the central axis), with an aluminium ``'filter'`` softening to -11.6 g/cm² at 110 mm. Its mean energy is 1.88 MeV on the central axis and 1.81 MeV over the reference disc. Extra-focal photons and electron contamination are not included.
 
 machine.data.kernelPos
 ^^^^^^^^^^^^^^^^^^^^^^

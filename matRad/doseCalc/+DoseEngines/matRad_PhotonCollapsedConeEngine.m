@@ -39,9 +39,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - dijSampling: sampling parameters, see matRad_sampleDij
     %
     %   The polyenergetic kernel is built from the kernel database and the
-    %   energy spectrum of the machine (TERMA weighted) and fitted per polar
-    %   bin, with the smallest fitted radius at half the smallest dose grid
-    %   voxel size. The fit is cached by matRad_getCollapsedConeKernel.
+    %   reference spectrum of the machine (TERMA weighted; the average over
+    %   the reference field, see matRad_FluenceSpectrum.getReferenceSpectrum)
+    %   and fitted per polar bin, with the smallest fitted radius at half the
+    %   smallest dose grid voxel size. The fit is cached by
+    %   matRad_getCollapsedConeKernel.
     %
     %   Limitations: the spectral hardening of the TERMA is approximated by a
     %   depth dependent effective attenuation coefficient (no off-axis
@@ -251,7 +253,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
-            spectrum = this.spectrumModel.getBinnedSpectrum(0);
+            spectrum = this.spectrumModel.getReferenceSpectrum();
 
             settings = this.kernelSettings;
             fitSettings = struct('numPolarAngles', settings.numPolarAngles, ...

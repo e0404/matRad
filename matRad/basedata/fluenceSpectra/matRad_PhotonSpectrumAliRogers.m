@@ -26,7 +26,12 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     % therefore given as parameter vectors with one entry per off-axis angle
     % (offAxisAngles [deg]), between which the normalized spectra are
     % interpolated linearly. With a single parameter set, offAxisSoftening
-    % can be used instead (see matRad_FluenceSpectrum).
+    % can be used instead (see matRad_FluenceSpectrum). The 'filter' model
+    % is evaluated exactly here: an aluminium (tungsten) mass thickness t(r)
+    % gives the Ali-Rogers spectrum with c2(r)^2 = c2^2 + t(r)
+    % (c1(r)^2 = c1^2 + t(r)), so the spectrum at every radius, e.g. the
+    % focal spectrum of a flattened beam softened off axis, stays an
+    % Ali-Rogers spectrum.
     %
     % call:
     %   spectrum = matRad_PhotonSpectrumAliRogers(parameters)
@@ -111,6 +116,18 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             end
         end
 
+        function fluence = filteredBinFluence(this, energyEdges, material, massThickness)
+            % Exact filtration: the mass thickness adds to c1^2
+            % ('tungsten') or c2^2 ('aluminium')
+            extraThickness = [strcmp(material, 'tungsten') strcmp(material, 'aluminium')] * massThickness;
+            fluence = binFluenceOfEntry(this, 1, energyEdges, extraThickness);
+        end
+
+        function tf = hasOffAxisModel(this)
+            % True for an off-axis parameter table or a softening model
+            tf = numel(this.offAxisAngles) > 1 || hasOffAxisModel@matRad_PhotonSpectrum(this);
+        end
+
         function energyEdges = defaultEnergyEdges(this)
             % Equidistant bins up to the highest electron energy
             maxEnergy = max(this.electronEnergy(:) .* (1 + 1.5 * this.energySpread(:) / 100));
@@ -124,8 +141,13 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     % (matRad_findSubclasses)
     methods (Access = private)
 
-        function fluence = binFluenceOfEntry(this, i, energyEdges)
-            % Photon fluence per bin of parameter entry i (unnormalized)
+        function fluence = binFluenceOfEntry(this, i, energyEdges, extraThickness)
+            % Photon fluence per bin of parameter entry i (unnormalized),
+            % optionally with additional tungsten and aluminium mass
+            % thicknesses extraThickness [g/cm^2]
+            if nargin < 4
+                extraThickness = [0 0];
+            end
             entry = @(p) p(min(i, numel(p)));
             Ee = entry(this.electronEnergy);
             spread = entry(this.energySpread) / 100;
@@ -136,7 +158,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
                 electronEnergies = Ee;
                 weights = 1;
             end
-            thickness = [entry(this.c1)^2 entry(this.c2)^2];
+            thickness = [entry(this.c1)^2 entry(this.c2)^2] + extraThickness;
             fluence = zeros(1, numel(energyEdges) - 1);
             for j = 1:numel(electronEnergies)
                 fluence = fluence + weights(j) * this.continuumBinFluence(energyEdges, electronEnergies(j), entry(this.c3), thickness);
@@ -205,25 +227,8 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
         function transmission = filtration(energy, thickness)
             % Transmission exp(-mu_W(E) c1^2 - mu_Al(E) c2^2) through the
             % effective tungsten and aluminium thicknesses [g/cm^2]
-            transmission = exp(-matRad_PhotonSpectrumAliRogers.muTungsten(energy) * thickness(1) - ...
-                               matRad_PhotonSpectrumAliRogers.muAluminium(energy) * thickness(2));
-        end
-
-        function mu = muTungsten(energy)
-            % Mass attenuation coefficient [cm^2/g] of tungsten, table 3 of
-            % Ali and Rogers (2012), for 69.5 keV <= E <= 30 MeV
-            a = [6.575 -3.623e1 -1.578];
-            b = [1 9.667 7.132e-1 -3.778e-4];
-            mu = exp(polyval(fliplr(a), energy) ./ polyval(fliplr(b), energy));
-        end
-
-        function mu = muAluminium(energy)
-            % Mass attenuation coefficient [cm^2/g] of aluminium, table 3 of
-            % Ali and Rogers (2012), for 1.56 keV <= E <= 30 MeV
-            a = [6.107e-2 1.694e-2 -2.390e-3 3.116e-4 5.286e-4 2.507e-5];
-            b = [1 7.769e-1 2.434e-1 3.838e-2 3.042e-3 9.686e-5];
-            x = log(energy);
-            mu = polyval(fliplr(a), x) ./ polyval(fliplr(b), x);
+            transmission = exp(-matRad_FluenceSpectrum.massAttenuation('tungsten', energy) * thickness(1) - ...
+                               matRad_FluenceSpectrum.massAttenuation('aluminium', energy) * thickness(2));
         end
 
         function names = presetNames()

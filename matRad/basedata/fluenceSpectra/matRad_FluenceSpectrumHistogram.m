@@ -7,7 +7,8 @@ classdef matRad_FluenceSpectrumHistogram < matRad_FluenceSpectrum
     % normalized spectra are interpolated linearly. A spectrum without
     % off-axis data can be softened with offAxisSoftening (see
     % matRad_FluenceSpectrum). Rebinning assumes a constant fluence per unit
-    % energy within each bin.
+    % energy within each bin. The reference spectrum averages the rows (or
+    % the softened spectrum) over the reference disc.
     %
     % call:
     %   spectrum = matRad_FluenceSpectrumHistogram(fileName)
@@ -94,6 +95,11 @@ classdef matRad_FluenceSpectrumHistogram < matRad_FluenceSpectrum
         function energyEdges = defaultEnergyEdges(this)
             % Native binning of the histogram
             energyEdges = this.energyEdges;
+        end
+
+        function tf = hasOffAxisModel(this)
+            % True for several off-axis rows or a softening model
+            tf = numel(this.offAxisAngles) > 1 || hasOffAxisModel@matRad_FluenceSpectrum(this);
         end
 
         function energy = binCenters(this, energyEdges)

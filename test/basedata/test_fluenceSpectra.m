@@ -11,6 +11,14 @@ spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra',
 function spectrum = helper_fippel()
 spectrum = matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'minEnergy', 0.1, 'maxEnergy', 6));
 
+function parameters = helper_focalPrimusParameters()
+% focal photons of a Siemens PRIMUS 6 MV beam after the flattening filter,
+% Ali-Rogers spectrum on the central axis with aluminium softening off axis
+softening = struct('type', 'filter', 'material', 'aluminium', 'radius', 0:10:110, ...
+                   'massThickness', [0 0 -0.238 -1.707 -2.880 -4.042 -5.293 -6.335 -7.599 -8.842 -10.062 -11.624]);
+parameters = struct('electronEnergy', 6.2702, 'c1', 1.0647, 'c2', 5.3241, 'c3', -0.7384, 'c4', 0.01536, ...
+                    'offAxisSoftening', softening);
+
 function test_availableSpectra
 classList = matRad_FluenceSpectrum.getAvailableSpectra();
 assertEqual(sort({classList.shortName}), {'aliRogers', 'fippel', 'histogram'});
@@ -120,8 +128,7 @@ assertEqual(spectrum.softeningFactor(30), spectrum.softeningFactor(15));
 assertEqual(spectrum.softeningFactor(0), 1);
 spectrum.offAxisSoftening = struct('type', 'none');
 assertEqual(spectrum.softeningFactor(10), 1);
-spectrum.offAxisSoftening = struct('type', 'unknown');
-assertExceptionThrown(@() spectrum.softeningFactor(10));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'offAxisSoftening', struct('type', 'unknown')));
 
 function test_fippelInvalidParameters
 assertExceptionThrown(@() matRad_PhotonSpectrumFippel(struct('l', -2, 'b', 1, 'minEnergy', 0, 'maxEnergy', 6)));
@@ -134,7 +141,7 @@ Ee = 6;
 edges = [0 0.3 1 2 4 5.9 6 7];
 binned = spectrum.getBinnedSpectrum(0, edges);
 psi = @(E) (1 - 1.2 * E / Ee + (E / Ee).^2) .* (log(Ee * (Ee - E) ./ E + 1.65) - 0.5) .* ...
-    exp(-matRad_PhotonSpectrumAliRogers.muTungsten(E) * 1.2^2 - matRad_PhotonSpectrumAliRogers.muAluminium(E) * 5^2);
+    exp(-matRad_FluenceSpectrum.massAttenuation('tungsten', E) * 1.2^2 - matRad_FluenceSpectrum.massAttenuation('aluminium', E) * 5^2);
 expected = zeros(1, numel(edges) - 1);
 for i = 1:numel(expected)
     lo = max(edges(i), 0.01);
@@ -156,7 +163,7 @@ c4 = 0.05;
 edges = [0 0.3 0.5 0.6 1 2 4 6];
 lineSpectrum = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', Ee, 'c1', c1, 'c2', c2, 'c3', -1.2, 'c4', c4));
 line = lineSpectrum.getBinnedSpectrum(0, edges);
-filtration = @(E) exp(-matRad_PhotonSpectrumAliRogers.muTungsten(E) * c1^2 - matRad_PhotonSpectrumAliRogers.muAluminium(E) * c2^2);
+filtration = @(E) exp(-matRad_FluenceSpectrum.massAttenuation('tungsten', E) * c1^2 - matRad_FluenceSpectrum.massAttenuation('aluminium', E) * c2^2);
 psi = @(E) (1 - 1.2 * E / Ee + (E / Ee).^2) .* (log(Ee * (Ee - E) ./ E + 1.65) - 0.5) .* filtration(E);
 expected = zeros(1, numel(edges) - 1);
 for i = 1:numel(expected)
@@ -216,7 +223,7 @@ assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(struct('electronEnergy'
 
 function test_structRoundTrip
 spectra = {matRad_FluenceSpectrumHistogram(helper_mohan6File()), helper_fippel(), ...
-           matRad_PhotonSpectrumAliRogers.fromPreset('elekta6')};
+           matRad_PhotonSpectrumAliRogers.fromPreset('elekta6'), matRad_PhotonSpectrumAliRogers(helper_focalPrimusParameters())};
 for i = 1:numel(spectra)
     s = struct(spectra{i});
     copy = matRad_FluenceSpectrum.create(s);
@@ -315,3 +322,117 @@ assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(struct('electronEnergy'
 fippel = helper_fippel();
 assertExceptionThrown(@() helper_setProperty(fippel, 'particle', 'electron'));
 assertEqual(fippel.particle, 'photon');
+
+function test_filterSofteningAliRogersExact
+% an aluminium mass thickness t(r) gives the Ali-Rogers spectrum with
+% c2(r)^2 = c2^2 + t(r)
+parameters = helper_focalPrimusParameters();
+spectrum = matRad_PhotonSpectrumAliRogers(parameters);
+theta = atand(75 / 1000);
+t = 0.5 * (-6.335 - 7.599);
+assertElementsAlmostEqual(spectrum.filterThickness(theta), t, 'relative', 1e-12);
+assertEqual(spectrum.filterThickness(0), 0);
+assertEqual(spectrum.filterThickness(atand(300 / 1000)), -11.624);
+softened = rmfield(parameters, 'offAxisSoftening');
+softened.c2 = sqrt(parameters.c2^2 + t);
+expected = matRad_PhotonSpectrumAliRogers(softened);
+edges = linspace(0.1, 6.2702, 241);
+assertElementsAlmostEqual(spectrum.getBinnedSpectrum(theta, edges).fluence, expected.getBinnedSpectrum(0, edges).fluence, ...
+                          'relative', 1e-12);
+unsoftened = matRad_PhotonSpectrumAliRogers(rmfield(parameters, 'offAxisSoftening'));
+assertEqual(spectrum.getBinnedSpectrum(0, edges).fluence, unsoftened.getBinnedSpectrum(0, edges).fluence);
+% tungsten adds to c1^2 instead
+spectrum.offAxisSoftening = struct('type', 'filter', 'material', 'tungsten', 'radius', [0 100], 'massThickness', [0 -0.5]);
+hardened = rmfield(parameters, 'offAxisSoftening');
+hardened.c1 = sqrt(parameters.c1^2 - 0.5);
+expected = matRad_PhotonSpectrumAliRogers(hardened);
+assertElementsAlmostEqual(spectrum.getBinnedSpectrum(atand(0.1), edges).fluence, expected.getBinnedSpectrum(0, edges).fluence, ...
+                          'relative', 1e-12);
+
+function test_filterSofteningOtherSpectra
+% the generic filtration of a histogram matches the exact Ali-Rogers one
+focal = matRad_PhotonSpectrumAliRogers(helper_focalPrimusParameters());
+fineEdges = 0.1:0.005:6.3;
+central = focal.getBinnedSpectrum(0, fineEdges);
+histogram = matRad_FluenceSpectrumHistogram(struct('energyEdges', fineEdges, 'fluence', central.fluence, ...
+                                                   'offAxisSoftening', focal.offAxisSoftening));
+edges = linspace(0.1, 6.3, 63);
+for radius = [25 75 150]
+    theta = atand(radius / 1000);
+    assertElementsAlmostEqual(histogram.getBinnedSpectrum(theta, edges).fluence, focal.getBinnedSpectrum(theta, edges).fluence, ...
+                              'absolute', 5e-5);
+end
+% a negative thickness softens a Fippel spectrum
+fippel = helper_fippel();
+fippel.offAxisSoftening = focal.offAxisSoftening;
+assertTrue(fippel.meanEnergy(atand(0.1)) < fippel.meanEnergy(0));
+assertElementsAlmostEqual(fippel.getBinnedSpectrum(atand(0.005)).fluence, fippel.getBinnedSpectrum(0).fluence, 'relative', 1e-12);
+% the filter softens photons only and has no energy scaling factor
+assertExceptionThrown(@() fippel.softeningFactor(5));
+electrons = matRad_FluenceSpectrumHistogram(struct('energy', [0.5 1 2], 'fluence', [3 2 1], 'particle', 'electron', ...
+                                                   'offAxisSoftening', focal.offAxisSoftening));
+assertExceptionThrown(@() electrons.getBinnedSpectrum(5));
+
+function test_filterSofteningValidation
+spectrum = helper_fippel();
+model = struct('type', 'filter', 'radius', [0 50 100], 'massThickness', [0 -1 -2]);
+spectrum.offAxisSoftening = model;
+assertEqual(spectrum.offAxisSoftening.material, 'aluminium');
+spectrum.offAxisSoftening = [];
+assertEqual(spectrum.offAxisSoftening.type, 'none');
+invalid = {setfield(model, 'material', 'lead'), rmfield(model, 'radius'), setfield(model, 'radius', [10 50 100]), ...
+           setfield(model, 'massThickness', [1 -1 -2]), setfield(model, 'massThickness', [0 -1]), ...
+           setfield(model, 'radius', [0 100 50]), setfield(model, 'massThickness', [0 NaN -2]), ...
+           setfield(model, 'radius', 0), struct('radius', [0 1]), 'filter'}; %#ok<SFLD>
+for i = 1:numel(invalid)
+    assertExceptionThrown(@() helper_setProperty(spectrum, 'offAxisSoftening', invalid{i}));
+end
+assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(setfield(helper_focalPrimusParameters(), 'offAxisSoftening', ...
+                                                                  invalid{1}))); %#ok<SFLD>
+
+function test_referenceSpectrum
+% without off-axis variation the reference is the central axis spectrum
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('siemens6');
+reference = preset.getReferenceSpectrum();
+central = preset.getBinnedSpectrum(0);
+assertEqual(reference.offAxisAngle, 'reference');
+assertEqual(reference.fluence, central.fluence);
+assertEqual(preset.getBinnedSpectrum('reference'), reference);
+% focal PRIMUS 6 MV spectrum: mean energies on the axis, off axis and over
+% the 100 cm^2 reference disc at 100 cm
+focal = matRad_PhotonSpectrumAliRogers(helper_focalPrimusParameters());
+edges = linspace(0.1, 6.2702, 241);
+assertElementsAlmostEqual(focal.meanEnergy(0, edges), 1.882, 'absolute', 1e-3);
+assertElementsAlmostEqual(focal.meanEnergy(atand(0.05), edges), 1.773, 'absolute', 1e-3);
+assertElementsAlmostEqual(focal.meanEnergy(atand(0.1), edges), 1.606, 'absolute', 1e-3);
+assertElementsAlmostEqual(focal.meanEnergy('reference', edges), 1.812, 'absolute', 1e-3);
+reference = focal.getReferenceSpectrum(edges);
+assertElementsAlmostEqual(sum(reference.fluence), 1, 'relative', 1e-12);
+% a uniform fluence profile is the default, a profile confined to the
+% central part of the disc averages less softened spectra
+assertElementsAlmostEqual(focal.getReferenceSpectrum(edges, @(r) 3 * ones(size(r))).fluence, reference.fluence, 'relative', 1e-12);
+central = focal.getReferenceSpectrum(edges, @(r) double(r < 20));
+assertTrue(sum(central.fluence .* central.energy) > sum(reference.fluence .* reference.energy));
+focal.referenceRadius = 20;
+assertTrue(focal.meanEnergy('reference', edges) > 1.812 + 0.05);
+assertExceptionThrown(@() focal.getReferenceSpectrum(edges, @(r) -ones(size(r))));
+assertExceptionThrown(@() focal.getReferenceSpectrum(edges, @(r) 1));
+assertExceptionThrown(@() focal.getReferenceSpectrum(edges, 'uniform'));
+assertExceptionThrown(@() focal.getBinnedSpectrum('center'));
+assertExceptionThrown(@() helper_setProperty(focal, 'referenceRadius', 0));
+assertExceptionThrown(@() helper_setProperty(focal, 'referenceDistance', [1000 1000]));
+% the hvl softening of the Fippel spectrum and off-axis tables are averaged
+% as well
+fippel = helper_fippel();
+assertTrue(fippel.meanEnergy('reference') < fippel.meanEnergy(0));
+assertTrue(fippel.meanEnergy('reference') > fippel.meanEnergy(atand(56.42 / 1000)));
+offAxisTable = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', [1.2 2], 'c2', 5, 'c3', -1.2, 'offAxisAngles', [0 10]));
+assertTrue(offAxisTable.meanEnergy('reference') > offAxisTable.meanEnergy(0));
+
+function test_writeEgsnrcReferenceSpectrum
+spectrum = matRad_PhotonSpectrumAliRogers(helper_focalPrimusParameters());
+fileName = fullfile(helper_temporaryFolder('matRad_test_spectra'), 'focal.spectrum');
+spectrum.writeEgsnrcSpectrum(fileName, 'reference');
+data = matRad_readEgsnrcSpectrum(fileName);
+assertElementsAlmostEqual(data.fluence, spectrum.getReferenceSpectrum().fluence, 'relative', 1e-8);
+assertTrue(~isempty(strfind(data.title, 'reference disc'))); %#ok<STREMP>
