@@ -123,9 +123,9 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             fluence = binFluenceOfEntry(this, 1, energyEdges, extraThickness);
         end
 
-        function tf = hasOffAxisModel(this)
-            % True for an off-axis parameter table or a softening model
-            tf = numel(this.offAxisAngles) > 1 || hasOffAxisModel@matRad_PhotonSpectrum(this);
+        function tf = hasOffAxisTable(this)
+            % True for an off-axis parameter table
+            tf = numel(this.offAxisAngles) > 1;
         end
 
         function energyEdges = defaultEnergyEdges(this)

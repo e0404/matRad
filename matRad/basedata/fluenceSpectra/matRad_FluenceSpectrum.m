@@ -18,9 +18,10 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     % with matRad_assignPropertiesFromStruct); constants that are not part
     % of the stored struct are protected.
     %
-    % The parameters of a spectrum describe the central axis. Spectra
-    % without own off-axis data can be softened off axis with the property
-    % offAxisSoftening, a struct with the field type:
+    % The parameters of a spectrum describe the central axis (property
+    % represents 'centralAxis', default). Spectra without own off-axis data
+    % can be softened off axis with the property offAxisSoftening, a struct
+    % with the field type:
     %   'none':     no off-axis variation (default)
     %   'hvl':      the energies of the central axis spectrum are scaled by
     %               s(theta) = (<mu(0)>/<mu(theta)>)^(1/nu) with the ratio of
@@ -53,6 +54,16 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     % Rogers scored their spectra [2]. Without off-axis variation it equals
     % the central axis spectrum. A dose engine can use the spectrum at each
     % off-axis angle or the reference spectrum for the whole field.
+    %
+    % If only the reference spectrum is known, set represents to
+    % 'referenceAverage': the parameters then describe the reference
+    % spectrum (with uniform fluence over the reference disc), which
+    % getReferenceSpectrum returns as is, and the central axis spectrum is
+    % derived when first needed by inverting the average of the 'filter'
+    % model on a fine histogram (multiplicative fixed point iteration
+    % p <- p * reference / average(p)). The inversion is available for the
+    % 'filter' model only: the 'hvl' model shifts the upper end of the
+    % spectrum, and off-axis tables give the central axis directly.
     %
     % Every spectrum states what it describes:
     %   particle:       one of particleTypes(), default 'photon'. Subclasses
@@ -101,10 +112,17 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
         planeDistance = [] % distance [mm] of the plane from the source along the central axis, empty: not given
         referenceRadius = 56.418958354775630 % radius [mm] of the reference disc, sqrt(100 cm^2 / pi)
         referenceDistance = 1000 % distance [mm] from the source of the plane of the reference disc and the radial knots
+        represents = 'centralAxis' % what the parameters describe: 'centralAxis' or 'referenceAverage'
+    end
+
+    properties (Access = protected)
+        centralAxisCache = [] % derived central axis spectrum of a 'referenceAverage' spectrum, with the parameters it belongs to
     end
 
     properties (Constant, Access = protected)
         numReferenceRings = 64 % number of equal-area rings of the reference average
+        maxInversionIterations = 50 % iteration limit of the central axis spectrum of a 'referenceAverage' spectrum
+        inversionTolerance = 1e-9 % largest residual of the reference average, relative to its maximum
         minFilterEnergy = 0.1 % energy [MeV] below which the generic 'filter' transmission is held constant
         maxFilterPieceWidth = 0.01 % largest energy interval [MeV] with one transmission in the generic 'filter' model
     end
@@ -160,6 +178,10 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             this.offAxisSoftening = matRad_FluenceSpectrum.checkSofteningModel(value);
         end
 
+        function set.represents(this, value)
+            this.represents = matRad_FluenceSpectrum.checkOption(value, {'centralAxis', 'referenceAverage'}, 'represents');
+        end
+
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
             % Returns the binned spectrum at an off-axis angle, or the
             % reference spectrum
@@ -198,6 +220,10 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                 matRad_cfg.dispError('The off-axis angle must be a non-negative scalar [deg] or ''reference''.');
             end
             energyEdges = this.checkEnergyEdges(energyEdges);
+            if this.isDerivedCentralAxis()
+                spectrum = this.derivedCentralAxis().getBinnedSpectrum(offAxisAngle, energyEdges);
+                return
+            end
             spectrum = this.binnedSpectrumStruct(energyEdges, this.binFluence(energyEdges, double(offAxisAngle)), double(offAxisAngle));
         end
 
@@ -226,19 +252,27 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % The disc is divided into numReferenceRings rings of equal area,
             % each represented by the spectrum at its area midpoint.
             % Without off-axis variation the reference spectrum is the
-            % central axis spectrum.
+            % central axis spectrum. A 'referenceAverage' spectrum is
+            % returned as is, unless a fluence profile is given.
             matRad_cfg = MatRad_Config.instance();
             if nargin < 2
                 energyEdges = [];
             end
+            if nargin < 3
+                fluenceProfile = [];
+            end
             energyEdges = this.checkEnergyEdges(energyEdges);
-            if ~this.hasOffAxisModel()
+            if this.isDerivedCentralAxis() && ~isempty(fluenceProfile)
+                spectrum = this.derivedCentralAxis().getReferenceSpectrum(energyEdges, fluenceProfile);
+                return
+            end
+            if ~this.hasOffAxisModel() || this.isDerivedCentralAxis()
                 spectrum = this.binnedSpectrumStruct(energyEdges, this.binFluence(energyEdges, 0), 'reference');
                 return
             end
             ringEdges = this.referenceRadius * sqrt((0:this.numReferenceRings) / this.numReferenceRings);
             radii = sqrt(0.5 * (ringEdges(1:end - 1).^2 + ringEdges(2:end).^2));
-            if nargin < 3 || isempty(fluenceProfile)
+            if isempty(fluenceProfile)
                 weights = ones(size(radii));
             elseif isa(fluenceProfile, 'function_handle')
                 weights = double(fluenceProfile(radii));
@@ -390,21 +424,76 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % at its center; below minFilterEnergy the transmission is held
             % constant. Subclasses with an analytical filtration override
             % this.
-            numPieces = max(1, ceil(diff(energyEdges) / this.maxFilterPieceWidth));
-            pieceBin = repelem(1:numel(numPieces), numPieces);
-            pieceNumber = (1:sum(numPieces)) - repelem(cumsum(numPieces) - numPieces, numPieces);
-            pieceWidth = diff(energyEdges) ./ numPieces;
-            pieceEdges = [energyEdges(pieceBin) + (pieceNumber - 1) .* pieceWidth(pieceBin) energyEdges(end)];
+            [pieceEdges, pieceBin] = matRad_FluenceSpectrum.subdivideBins(energyEdges, this.maxFilterPieceWidth);
             pieceCenters = max(0.5 * (pieceEdges(1:end - 1) + pieceEdges(2:end)), this.minFilterEnergy);
             transmission = exp(-matRad_FluenceSpectrum.massAttenuation(material, pieceCenters) * massThickness);
             pieceFluence = double(this.centralAxisBinFluence(pieceEdges)) .* transmission;
-            fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(numPieces) 1])';
+            fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(energyEdges) - 1 1])';
         end
 
         function tf = hasOffAxisModel(this)
-            % True if the spectrum varies with the off-axis angle;
-            % subclasses with own off-axis data extend this
-            tf = ~strcmp(this.offAxisSoftening.type, 'none');
+            % True if the spectrum varies with the off-axis angle
+            tf = this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'none');
+        end
+
+        function tf = hasOffAxisTable(this) %#ok<MANU>
+            % True if the spectrum has own off-axis data (one entry per
+            % off-axis angle); subclasses with such tables override this
+            tf = false;
+        end
+
+        function tf = isDerivedCentralAxis(this)
+            % True if the parameters describe the reference average and the
+            % central axis spectrum has to be derived; raises an error if
+            % the off-axis model cannot be inverted
+            tf = strcmp(this.represents, 'referenceAverage') && this.hasOffAxisModel();
+            if tf && (this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'filter'))
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError(['A ''referenceAverage'' spectrum needs the ''filter'' off-axis softening model ' ...
+                                      '(or none); the ''hvl'' model and off-axis tables cannot be inverted.']);
+            end
+        end
+
+        function spectrum = derivedCentralAxis(this)
+            % Central axis spectrum of a 'referenceAverage' spectrum as
+            % histogram, whose reference average equals the given spectrum.
+            % It is cached together with the parameters it was derived from.
+            parameters = struct(this);
+            if ~isempty(this.centralAxisCache) && isequal(this.centralAxisCache.parameters, parameters)
+                spectrum = this.centralAxisCache.spectrum;
+                return
+            end
+            edges = matRad_FluenceSpectrum.subdivideBins(this.defaultEnergyEdges(), this.maxFilterPieceWidth);
+            given = max(double(this.binFluence(edges, 0)), 0);
+            given = given / sum(given);
+            spectrum = matRad_FluenceSpectrumHistogram(struct('energyEdges', edges, 'fluence', given, ...
+                                                              'offAxisSoftening', this.offAxisSoftening, 'particle', this.particle, ...
+                                                              'plane', this.plane, 'planeDistance', this.planeDistance, ...
+                                                              'referenceRadius', this.referenceRadius, ...
+                                                              'referenceDistance', this.referenceDistance, ...
+                                                              'title', sprintf('central axis of the reference %s', this.name)));
+            residual = Inf;
+            for iteration = 1:this.maxInversionIterations
+                average = spectrum.getReferenceSpectrum(edges).fluence;
+                residual = max(abs(average - given)) / max(given);
+                if residual <= this.inversionTolerance
+                    break
+                end
+                fluence = spectrum.fluence;
+                valid = average > 0;
+                fluence(valid) = fluence(valid) .* given(valid) ./ average(valid);
+                spectrum.fluence = fluence / sum(fluence);
+            end
+            if residual > this.inversionTolerance
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispWarning('The central axis spectrum of the reference %s reproduces the reference to %.1e only.', ...
+                                       this.name, residual);
+            end
+            % field assignment: struct() with a spectrum object argument
+            % would call the struct overload of this class
+            cache.parameters = parameters;
+            cache.spectrum = spectrum;
+            this.centralAxisCache = cache;
         end
 
         function checkPhotonModel(this)
@@ -556,6 +645,16 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                 matRad_cfg = MatRad_Config.instance();
                 matRad_cfg.dispError('The spectrum %s must be one of: %s.', propertyName, strjoin(options, ', '));
             end
+        end
+
+        function [pieceEdges, pieceBin] = subdivideBins(energyEdges, maxWidth)
+            % Splits each bin into equal pieces of at most maxWidth [MeV];
+            % pieceBin is the bin index of each piece
+            numPieces = max(1, ceil(diff(energyEdges) / maxWidth));
+            pieceBin = repelem(1:numel(numPieces), numPieces);
+            pieceNumber = (1:sum(numPieces)) - repelem(cumsum(numPieces) - numPieces, numPieces);
+            pieceWidth = diff(energyEdges) ./ numPieces;
+            pieceEdges = [energyEdges(pieceBin) + (pieceNumber - 1) .* pieceWidth(pieceBin) energyEdges(end)];
         end
 
         function value = checkPositiveScalar(value, propertyName)

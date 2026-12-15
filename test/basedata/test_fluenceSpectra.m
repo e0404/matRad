@@ -436,3 +436,59 @@ spectrum.writeEgsnrcSpectrum(fileName, 'reference');
 data = matRad_readEgsnrcSpectrum(fileName);
 assertElementsAlmostEqual(data.fluence, spectrum.getReferenceSpectrum().fluence, 'relative', 1e-8);
 assertTrue(~isempty(strfind(data.title, 'reference disc'))); %#ok<STREMP>
+
+function test_referenceAverageSpectrum
+% a spectrum given as reference average is returned as reference, and the
+% central axis is derived so that its reference average reproduces it
+focal = matRad_PhotonSpectrumAliRogers(helper_focalPrimusParameters());
+fineEdges = linspace(0.1, 6.2702, 481);
+reference = focal.getReferenceSpectrum(fineEdges);
+given = matRad_FluenceSpectrumHistogram(struct('energyEdges', fineEdges, 'fluence', reference.fluence, ...
+                                               'offAxisSoftening', focal.offAxisSoftening, 'represents', 'referenceAverage'));
+assertElementsAlmostEqual(given.getReferenceSpectrum().fluence, reference.fluence, 'relative', 1e-12);
+assertEqual(given.getBinnedSpectrum('reference').offAxisAngle, 'reference');
+edges = linspace(0.1, 6.2702, 61);
+for radius = [0 50 100]
+    theta = atand(radius / 1000);
+    assertElementsAlmostEqual(given.getBinnedSpectrum(theta, edges).fluence, focal.getBinnedSpectrum(theta, edges).fluence, ...
+                              'absolute', 1e-4);
+    assertElementsAlmostEqual(given.meanEnergy(theta, edges), focal.meanEnergy(theta, edges), 'absolute', 1e-3);
+end
+% a fluence profile averages the derived central axis spectrum
+profile = @(r) 1 + r / 50;
+assertElementsAlmostEqual(given.getReferenceSpectrum(edges, profile).fluence, focal.getReferenceSpectrum(edges, profile).fluence, ...
+                          'absolute', 1e-4);
+
+% Ali-Rogers parameters of the reference average (refit of the disc
+% average of the focal spectrum): the derived central axis is harder
+parameters = helper_focalPrimusParameters();
+parameters.c1 = 1.0601;
+parameters.c2 = 5.0652;
+parameters.c3 = -0.7360;
+parameters.c4 = 0.01541;
+parameters.represents = 'referenceAverage';
+refit = matRad_PhotonSpectrumAliRogers(parameters);
+centralAxis = matRad_PhotonSpectrumAliRogers(rmfield(parameters, {'offAxisSoftening', 'represents'}));
+fineEdges = linspace(0.1, 6.2702, 241);
+assertEqual(refit.getReferenceSpectrum(fineEdges).fluence, centralAxis.getBinnedSpectrum(0, fineEdges).fluence);
+assertElementsAlmostEqual(refit.meanEnergy(0, fineEdges), focal.meanEnergy(0, fineEdges), 'absolute', 3e-3);
+assertElementsAlmostEqual(refit.meanEnergy(atand(0.1), fineEdges), focal.meanEnergy(atand(0.1), fineEdges), 'absolute', 3e-3);
+% the derived spectrum follows parameter changes; without off-axis model
+% the central axis is the reference
+refit.offAxisSoftening = struct('type', 'none');
+assertEqual(refit.getBinnedSpectrum(0, fineEdges).fluence, centralAxis.getBinnedSpectrum(0, fineEdges).fluence);
+copy = matRad_FluenceSpectrum.create(struct(given));
+assertEqual(copy.represents, 'referenceAverage');
+assertEqual(copy.getBinnedSpectrum(5, edges), given.getBinnedSpectrum(5, edges));
+
+function test_referenceAverageNeedsFilterModel
+fippel = helper_fippel();
+fippel.represents = 'referenceAverage';
+assertExceptionThrown(@() fippel.getBinnedSpectrum(5));
+assertExceptionThrown(@() fippel.getReferenceSpectrum());
+offAxisTable = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', [1.2 2], 'c2', 5, 'c3', -1.2, ...
+                                                     'offAxisAngles', [0 10], 'represents', 'referenceAverage'));
+assertExceptionThrown(@() offAxisTable.getBinnedSpectrum(5));
+assertExceptionThrown(@() helper_setProperty(fippel, 'represents', 'reference'));
+fippel.offAxisSoftening = struct('type', 'none');
+assertEqual(fippel.getBinnedSpectrum(5).fluence, fippel.getReferenceSpectrum().fluence);

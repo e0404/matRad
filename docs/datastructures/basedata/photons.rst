@@ -63,7 +63,7 @@ The field ``type`` selects the spectrum class by its short name, the remaining f
 * ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical photon spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
 * ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form for photon spectra of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
 
-The parameters describe the central axis. All types accept ``offAxisSoftening``, a struct with the field ``type``:
+By default the parameters describe the central axis (``represents``: ``'centralAxis'``). All types accept ``offAxisSoftening``, a struct with the field ``type``:
 
 * ``'none'`` (default): no off-axis variation.
 * ``'hvl'``: the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), the default of the ``'fippel'`` type.
@@ -72,6 +72,8 @@ The parameters describe the central axis. All types accept ``offAxisSoftening``,
 Both models are photon attenuation models and cannot be used for other particles.
 
 Every spectrum also provides its reference spectrum (``getReferenceSpectrum``, or ``getBinnedSpectrum('reference')``): the fluence-weighted average of the spectra over the disc of radius ``referenceRadius`` [mm] (default 56.42 mm, i.e. 100 cm²) in the plane ``referenceDistance`` [mm] (default 1000 mm) from the source, where Ali and Rogers scored their spectra. An in-air fluence profile can be passed as weight. Without off-axis variation the reference spectrum is the central axis spectrum. ``radius`` of the ``'filter'`` model is given in the same plane. A dose engine can thus use the spectrum at each off-axis angle or the reference spectrum for the whole field; the collapsed cone engine builds its kernel from the reference spectrum.
+
+If only the reference spectrum is known, e.g. a measured or published spectrum of the central 100 cm², set ``represents`` to ``'referenceAverage'``. The parameters then describe the reference spectrum (uniform fluence over the reference disc), which is used as is, and the central axis spectrum is derived when it is first needed, as histogram whose reference average reproduces the given spectrum. This inversion is available for the ``'filter'`` model only; the ``'hvl'`` model and spectra tabulated per off-axis angle cannot be combined with ``'referenceAverage'``.
 
 All types also accept three fields that state what the spectrum describes:
 

@@ -97,9 +97,9 @@ classdef matRad_FluenceSpectrumHistogram < matRad_FluenceSpectrum
             energyEdges = this.energyEdges;
         end
 
-        function tf = hasOffAxisModel(this)
-            % True for several off-axis rows or a softening model
-            tf = numel(this.offAxisAngles) > 1 || hasOffAxisModel@matRad_FluenceSpectrum(this);
+        function tf = hasOffAxisTable(this)
+            % True for several off-axis rows
+            tf = numel(this.offAxisAngles) > 1;
         end
 
         function energy = binCenters(this, energyEdges)
