@@ -1,6 +1,9 @@
 # Auto-detect text files and normalize (LF in repo).
 * text=auto
 
+# Shell scripts must keep LF line endings to run on Linux, macOS and WSL
+*.sh text eol=lf
+
 # Force files to be binary
 *.mat binary
 *.pdf binary

@@ -321,9 +321,7 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             for k = 1:length(useKernels)
                 kernel = this.machine.data.kernel(currSSDix).(useKernels{k});
-                %Kernel has units 1/mm^2, needs to be scaled with the
-                %convolution resolution to obtain correct normalization
-                this.kernelMxs{k} = this.intConvResolution^2 * interp1(kernelPos,kernel,sqrt(this.kernelX.^2+this.kernelZ.^2),'linear',0);
+                this.kernelMxs{k} = this.getKernelMatrix(kernelPos, kernel, this.kernelX, this.kernelZ, this.intConvResolution);
             end
 
             % convolution here if no custom primary fluence and no field based dose calc
@@ -428,85 +426,11 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             %
             % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-            relDoseThreshold           = this.dijSampling.relDoseThreshold;
-            LatCutOff                  = this.dijSampling.latCutOff;
-            Type                       = this.dijSampling.type;
-            deltaRadDepth              = this.dijSampling.deltaRadDepth;
-
-            % if the input index vector is of type logical convert it to linear indices
-            if islogical(ix)
-                ix = find(ix);
+            if nargin < 6
+                bixelWidth = [];
             end
 
-            %Increase sample cut-off by bixel width if given
-            if nargin == 6 && ~isempty(bixelWidth)
-                LatCutOff = LatCutOff + bixelWidth/sqrt(2); %use half of the bixel width diagonal as max. field size radius for sampling
-            end
-
-            %% remember dose values inside the inner core
-            switch  Type
-                case 'radius'
-                    ixCore      = rad_distancesSq < LatCutOff^2;                 % get voxels indices having a smaller radial distance than r0
-                case 'dose'
-                    ixCore      = bixelDose > relDoseThreshold * max(bixelDose); % get voxels indices having a greater dose than the thresholdDose
-                otherwise
-                    matRad_cfg = MatRad_Config.instance();
-                    matRad_cfg.dispError('Dij Sampling mode ''%s'' not known!',Type);
-            end
-
-            bixelDoseCore = bixelDose(ixCore);                         % save dose values that are not affected by sampling
-
-            if all(ixCore)
-                %% all bixels are in the core
-                %exit function with core dose only
-                ixNew = ix;
-                bixelDoseNew = bixelDoseCore;
-            else
-                logIxTail           = ~ixCore;                                   % get voxels indices beyond r0
-                linIxTail           = find(logIxTail);                           % convert logical index to linear index
-                numTail             = numel(linIxTail);
-                bixelDoseTail       = bixelDose(linIxTail);                      % dose values that are going to be reduced by sampling
-                ixTail              = ix(linIxTail);                             % indices that are going to be reduced by sampling
-
-                %% sample for each radiological depth the lateral halo dose
-                radDepthTail        = (radDepthV(linIxTail));                    % get radiological depth in the tail
-
-                % cluster radiological dephts to reduce computations
-                B_r                 = int32(ceil(radDepthTail));                 % cluster radiological depths;
-                maxRadDepth         = double(max(B_r));
-                numClusterEdges     = max(2,floor(maxRadDepth/deltaRadDepth));
-                C                   = int32(linspace(0,maxRadDepth,numClusterEdges));  % coarse clustering of rad depths
-                C(end)              = C(end) + 1;                                % upper edges are exclusive, keep the deepest voxels
-
-                ixNew               = zeros(numTail,1);                          % initialize new index vector
-                bixelDoseNew        = zeros(numTail,1);                          % initialize new dose vector
-                linIx               = int32(1:1:numTail)';
-                IxCnt               = 1;
-
-                %% loop over clustered radiological depths
-                for i = 1:numel(C)-1
-                    ixTmp              = linIx(B_r >= C(i) & B_r < C(i+1));      % extracting sub indices
-                    if isempty(ixTmp)
-                        continue
-                    end
-                    subDose            = bixelDoseTail(ixTmp);                   % get tail dose in current cluster
-                    subIx              = ixTail(ixTmp);                          % get indices in current cluster
-                    thresholdDose      = max(subDose);
-                    r                  = rand(numel(subDose),1);                 % get random samples
-                    ixSamp             = r<=(subDose/thresholdDose);
-                    NumSamples         = sum(ixSamp);
-
-                    ixNew(IxCnt:IxCnt+NumSamples-1,1)        = subIx(ixSamp);    % save new indices
-                    bixelDoseNew(IxCnt:IxCnt+NumSamples-1,1) = thresholdDose;    % set the dose
-                    IxCnt = IxCnt + NumSamples;
-                end
-
-
-                % cut new vectors and add inner core values
-                ixNew        = [ix(ixCore);    ixNew(1:IxCnt-1)];
-                bixelDoseNew = [bixelDoseCore; bixelDoseNew(1:IxCnt-1)];
-            end
-
+            [ixNew, bixelDoseNew] = matRad_sampleDij(ix, bixelDose, radDepthV, rad_distancesSq, this.dijSampling, bixelWidth);
         end
 
         function [ray] = initRay(this,currBeam,j)
@@ -600,6 +524,46 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             checkOptional = isfield(machine.data,'penumbraFWHMatIso');
             if checkOptional
                 msg = 'No penumbra given, generic value will be used!';
+            end
+        end
+
+
+        function kernelMx = getKernelMatrix(kernelPos, kernel, kernelX, kernelZ, convResolution)
+            % Kernel sampled on the convolution grid, normalized for the
+            % convolution integral (dimensionless)
+            %
+            % call:
+            %   kernelMx = DoseEngines.matRad_PhotonPencilBeamSVDEngine.getKernelMatrix(kernelPos,kernel,kernelX,kernelZ,convResolution)
+            %
+            % input:
+            %   kernelPos:      radial positions of the tabulated kernel [mm]
+            %   kernel:         tabulated kernel [1/mm^2]
+            %   kernelX:        lateral X positions of the convolution grid [mm]
+            %   kernelZ:        lateral Z positions of the convolution grid [mm]
+            %   convResolution: resolution of the convolution grid [mm]
+            %
+            % output:
+            %   kernelMx:       kernel matrix on the convolution grid
+            %
+            % The kernel [1/mm^2] is scaled with convResolution^2 [mm^2]
+            % for the convolution integral. If the kernel is tabulated from
+            % r = 0, its first entry is not a density but the kernel
+            % integrated over the central disc of radius kernelPos(2),
+            % divided by kernelPos(2)^2 (the convention of the kernel fit,
+            % which lumps the disc into one pixel of the tabulation grid).
+            % This weight is put on the central pixel whatever the
+            % convolution resolution, and the kernel is zero elsewhere in
+            % the disc. On a grid with the tabulation spacing, this equals
+            % sampling the kernel directly.
+
+            r = sqrt(kernelX.^2 + kernelZ.^2);
+            kernelMx = convResolution^2 * interp1(kernelPos, kernel, r, 'linear', 0);
+
+            if numel(kernelPos) > 1 && kernelPos(1) == 0
+                discRadius = kernelPos(2);
+                [~, centerIx] = min(r(:));
+                kernelMx(r < discRadius) = 0;
+                kernelMx(centerIx) = discRadius^2 * kernel(1);
             end
         end
 
