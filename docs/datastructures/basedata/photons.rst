@@ -56,14 +56,22 @@ Radial fluence distribution of a photon beam.
 
 machine.data.energySpectrum
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-(optional) Photon energy spectrum of the beam, used by the collapsed cone engine. It is stored as plain struct and converted to a spectrum object with :func:`matRad_PhotonSpectrum.create`.
+(optional) Photon energy spectrum of the beam, used by the collapsed cone engine. It is stored as plain struct and converted to a spectrum object with :func:`matRad_FluenceSpectrum.create`.
 The field ``type`` selects the spectrum class by its short name, the remaining fields are the parameters of that class:
 
-* ``'histogram'`` (:class:`matRad_PhotonSpectrumHistogram`): ``fluence`` (relative photon fluence per bin) with ``energyEdges`` or ``energy`` (bin centers) [MeV]; optionally one row of ``fluence`` per entry of ``offAxisAngles`` [deg]. A struct without ``type`` with ``energy`` and ``fluence`` is read as histogram as well.
-* ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
-* ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
+* ``'histogram'`` (:class:`matRad_FluenceSpectrumHistogram`): ``fluence`` (relative fluence per bin) with ``energyEdges`` or ``energy`` (bin centers) [MeV]; optionally one row of ``fluence`` per entry of ``offAxisAngles`` [deg]. A struct without ``type`` with ``energy`` and ``fluence`` is read as histogram as well.
+* ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical photon spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
+* ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form for photon spectra of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
 
-All types accept ``offAxisSoftening``. With ``struct('type', 'hvl')`` the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), which is the default of the ``'fippel'`` type.
+All types accept ``offAxisSoftening``. With ``struct('type', 'hvl')`` the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), which is the default of the ``'fippel'`` type. The half-value layer model is a photon attenuation model and cannot be used for other particles.
+
+All types also accept three fields that state what the spectrum describes:
+
+* ``particle``: ``'photon'`` (default), ``'electron'``, ``'positron'``, ``'neutron'`` or ``'proton'``, e.g. ``'electron'`` for the electron contamination of a source model. The analytical types (:class:`matRad_PhotonSpectrum`) describe photons only.
+* ``plane``: where the spectrum is defined: ``'unspecified'`` (default), ``'target'`` (below the target, before the flattening filter), ``'preCollimator'`` (after the flattening filter, if any, and before the jaws and the MLC; the measurable spectrum of the open beam) or ``'phantomSurface'`` (in the collimated field at the phantom surface).
+* ``planeDistance``: distance [mm] of that plane from the source along the central axis, empty if not given.
+
+The presets of ``matRad_PhotonSpectrumAliRogers.fromPreset`` are ``'phantomSurface'`` spectra at 1000 mm (central 100 cm² of a 40 x 40 cm² field at 100 cm SSD). The collapsed cone engine accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra.
 
 machine.data.kernelPos
 ^^^^^^^^^^^^^^^^^^^^^^

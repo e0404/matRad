@@ -26,7 +26,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
     %     within max(geometricLateralCutOff, scatterCutOff) around each ray
     %   - normalizationDepth: depth [mm] of the absolute dose normalization
-    %   - energySpectrum: photon energy spectrum, see matRad_PhotonSpectrum.create (spectrum object, struct with a type
+    %   - energySpectrum: photon energy spectrum, see matRad_FluenceSpectrum.create (spectrum object, struct with a type
     %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e.
     %     machine.data.energySpectrum
     %   - useMex: use the compiled transport if available
@@ -78,7 +78,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
         scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
         normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
-        energySpectrum = [] % photon energy spectrum (see matRad_PhotonSpectrum.create), empty: machine.data.energySpectrum
+        energySpectrum = [] % photon energy spectrum (see matRad_FluenceSpectrum.create), empty: machine.data.energySpectrum
         useMex = true % use the compiled transport matRad_collapsedConeMex if available
         numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
         enableDijSampling = true % enable the lateral sampling of the dose influence matrix
@@ -92,7 +92,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     properties (SetAccess = protected, GetAccess = public)
         kernel % fitted kernel (polar bins, A, a, B, b) used for the transport
         kernelSpectrumInfo % TERMA weighting of the energy spectrum used to build the kernel
-        spectrumModel % photon spectrum object (matRad_PhotonSpectrum) of the dose calculation
+        spectrumModel % photon fluence spectrum object (matRad_FluenceSpectrum) of the dose calculation
         normalizationFactor % absolute dose normalization factor
         penumbraFWHM % penumbra FWHM [mm] at the isocenter from the machine data
         mexAvailable = false % true if the compiled transport is used
@@ -588,12 +588,13 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         end
 
         function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
-            % Returns the photon spectrum object (matRad_PhotonSpectrum) of
-            % the given spectrum (see matRad_PhotonSpectrum.create) or else
+            % Returns the photon spectrum object (matRad_FluenceSpectrum) of
+            % the given spectrum (see matRad_FluenceSpectrum.create) or else
             % of machine.data.energySpectrum. Machines without spectrum and a
             % nominal energy of 6 MV use the 6 MV spectrum of ompMC until the
-            % machine data provides one. An empty spectrum comes with the
-            % reason in msg.
+            % machine data provides one. Only photon spectra are accepted,
+            % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
+            % An empty spectrum comes with the reason in msg.
             source = [];
             msg = '';
             if ~isempty(energySpectrum)
@@ -618,7 +619,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 msg = 'No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum!';
                 return
             end
-            spectrum = matRad_PhotonSpectrum.create(source);
+            spectrum = matRad_FluenceSpectrum.create(source);
+            if ~strcmp(spectrum.particle, 'photon')
+                msg = sprintf('The collapsed cone engine needs a photon spectrum, not a %s spectrum!', spectrum.particle);
+                spectrum = [];
+            end
         end
 
         function [dirs, weights] = getConeDirections(kernel, numAzimuthalAngles)

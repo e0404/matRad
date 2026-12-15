@@ -35,7 +35,9 @@ classdef matRad_PhotonSpectrumFippel < matRad_PhotonSpectrum
     properties (Constant)
         shortName = 'fippel' % identifier of the spectrum type
         name = 'Fippel virtual energy fluence spectrum' % user readable name
-        parameterNames = {'l', 'b', 'minEnergy', 'maxEnergy'} % stored parameters
+    end
+
+    properties (Constant, Access = protected)
         numDefaultBins = 100 % number of bins of the default binning
     end
 

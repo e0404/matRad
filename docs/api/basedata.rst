@@ -12,12 +12,12 @@ Functions for loading and managing machine base data used in dose calculation.
    :show-inheritance:
    :private-members:
 
-Photon spectra
---------------
+Fluence spectra
+---------------
 
-Tabulated and analytical photon energy spectra with off-axis softening, see :class:`matRad_PhotonSpectrum`.
+Tabulated fluence spectra of any particle type (:class:`matRad_FluenceSpectrum`) and analytical photon spectra (:class:`matRad_PhotonSpectrum`), with off-axis softening.
 
-.. automodule:: matRad.basedata.photonSpectra
+.. automodule:: matRad.basedata.fluenceSpectra
    :members:
    :undoc-members:
    :show-inheritance:

@@ -1,24 +1,26 @@
-classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
-    % matRad_PhotonSpectrumHistogram: tabulated photon spectrum
+classdef matRad_FluenceSpectrumHistogram < matRad_FluenceSpectrum
+    % matRad_FluenceSpectrumHistogram: tabulated fluence spectrum of any particle
     %
-    % The spectrum is given as relative photon fluence per energy bin,
+    % The spectrum is given as relative fluence per energy bin,
     % either for the central axis only (one row of fluence) or for several
     % off-axis angles (one row per entry of offAxisAngles), between which the
     % normalized spectra are interpolated linearly. A spectrum without
     % off-axis data can be softened with offAxisSoftening (see
-    % matRad_PhotonSpectrum). Rebinning assumes a constant fluence per unit
+    % matRad_FluenceSpectrum). Rebinning assumes a constant fluence per unit
     % energy within each bin.
     %
     % call:
-    %   spectrum = matRad_PhotonSpectrumHistogram(fileName)
-    %   spectrum = matRad_PhotonSpectrumHistogram(parameters)
+    %   spectrum = matRad_FluenceSpectrumHistogram(fileName)
+    %   spectrum = matRad_FluenceSpectrumHistogram(parameters)
     %
     % input:
     %   fileName:   EGSnrc spectrum file, see matRad_readEgsnrcSpectrum
     %   parameters: struct with the fields fluence and energyEdges [MeV] or
     %               energy (bin centers [MeV], the edges are placed in the
     %               middle between the centers), and optionally
-    %               offAxisAngles [deg], title and offAxisSoftening
+    %               offAxisAngles [deg], title, offAxisSoftening and the
+    %               metadata particle, plane and planeDistance (see
+    %               matRad_FluenceSpectrum)
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -35,21 +37,21 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
 
     properties (Constant)
         shortName = 'histogram' % identifier of the spectrum type
-        name = 'Tabulated photon spectrum' % user readable name
-        parameterNames = {'energyEdges', 'energy', 'fluence', 'offAxisAngles', 'title'} % stored parameters
+        name = 'Tabulated fluence spectrum' % user readable name
+        fixedParticle = '' % any particle type
     end
 
     properties
         energyEdges % bin edges [MeV], 1 x (nBins + 1)
         energy % bin centers [MeV], 1 x nBins
-        fluence % relative photon fluence per bin, nAngles x nBins
+        fluence % relative fluence per bin, nAngles x nBins
         offAxisAngles = 0 % off-axis angles [deg] of the rows of fluence
         title = '' % description of the spectrum
     end
 
     methods
 
-        function this = matRad_PhotonSpectrumHistogram(input)
+        function this = matRad_FluenceSpectrumHistogram(input)
             % Constructor, see class description
             matRad_cfg = MatRad_Config.instance();
             if ischar(input)
@@ -85,7 +87,7 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
                 fluence = this.interpolateInAngle(this.offAxisAngles, offAxisAngle, energyEdges, ...
                                                   @(i, edges) rebin(this, this.fluence(i, :), edges));
             else
-                fluence = binFluence@matRad_PhotonSpectrum(this, energyEdges, offAxisAngle);
+                fluence = binFluence@matRad_FluenceSpectrum(this, energyEdges, offAxisAngle);
             end
         end
 
@@ -100,7 +102,7 @@ classdef matRad_PhotonSpectrumHistogram < matRad_PhotonSpectrum
             if isequal(energyEdges, this.energyEdges)
                 energy = this.energy;
             else
-                energy = binCenters@matRad_PhotonSpectrum(this, energyEdges);
+                energy = binCenters@matRad_FluenceSpectrum(this, energyEdges);
             end
         end
 

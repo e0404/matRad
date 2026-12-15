@@ -1,4 +1,4 @@
-function test_suite = test_photonSpectra
+function test_suite = test_fluenceSpectra
 
 test_functions = localfunctions();
 
@@ -12,23 +12,23 @@ function spectrum = helper_fippel()
 spectrum = matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'minEnergy', 0.1, 'maxEnergy', 6));
 
 function test_availableSpectra
-classList = matRad_PhotonSpectrum.getAvailableSpectra();
+classList = matRad_FluenceSpectrum.getAvailableSpectra();
 assertEqual(sort({classList.shortName}), {'aliRogers', 'fippel', 'histogram'});
 
 function test_histogramFromStructKeepsBins
-spectrum = matRad_PhotonSpectrum.create(struct('energy', [0.5 1 2 4], 'fluence', [1 2 3 2]));
-assertTrue(isa(spectrum, 'matRad_PhotonSpectrumHistogram'));
+spectrum = matRad_FluenceSpectrum.create(struct('energy', [0.5 1 2 4], 'fluence', [1 2 3 2]));
+assertTrue(isa(spectrum, 'matRad_FluenceSpectrumHistogram'));
 binned = spectrum.getBinnedSpectrum();
 assertEqual(binned.energy, [0.5 1 2 4]);
 assertElementsAlmostEqual(binned.fluence, [1 2 3 2] / 8, 'relative', 1e-14);
 assertElementsAlmostEqual(binned.energyEdges, [0.25 0.75 1.5 3 5], 'relative', 1e-14);
-singleBinSpectrum = matRad_PhotonSpectrum.create(struct('energy', 2, 'fluence', 1));
+singleBinSpectrum = matRad_FluenceSpectrum.create(struct('energy', 2, 'fluence', 1));
 singleBin = singleBinSpectrum.getBinnedSpectrum();
 assertEqual(singleBin.energy, 2);
 assertEqual(singleBin.fluence, 1);
 
 function test_histogramFromEgsnrcFile
-spectrum = matRad_PhotonSpectrum.create(helper_mohan6File());
+spectrum = matRad_FluenceSpectrum.create(helper_mohan6File());
 data = matRad_readEgsnrcSpectrum(helper_mohan6File());
 binned = spectrum.getBinnedSpectrum(0);
 assertEqual(binned.energyEdges, data.energyEdges);
@@ -36,7 +36,7 @@ assertEqual(binned.energy, data.energy);
 assertElementsAlmostEqual(binned.fluence, data.fluence, 'relative', 1e-12);
 
 function test_histogramRebinningConservesFluence
-spectrum = matRad_PhotonSpectrumHistogram(helper_mohan6File());
+spectrum = matRad_FluenceSpectrumHistogram(helper_mohan6File());
 native = spectrum.getBinnedSpectrum(0);
 % merging pairs of native bins sums their fluence
 coarse = spectrum.getBinnedSpectrum(0, native.energyEdges(1:2:end));
@@ -51,7 +51,7 @@ assertEqual(wide.fluence(3), 0);
 
 function test_histogramOffAxisTable
 table = struct('energyEdges', [0 1 2 3], 'fluence', [1 1 2; 2 1 1], 'offAxisAngles', [0 10]);
-spectrum = matRad_PhotonSpectrumHistogram(table);
+spectrum = matRad_FluenceSpectrumHistogram(table);
 center = spectrum.getBinnedSpectrum(0);
 edge = spectrum.getBinnedSpectrum(10);
 middle = spectrum.getBinnedSpectrum(5);
@@ -65,23 +65,23 @@ assertTrue(spectrum.meanEnergy(10) < spectrum.meanEnergy(0));
 function test_histogramOffAxisCroppedBins
 % the angular interpolation must not depend on the requested energy range
 table = struct('energyEdges', [0 1 2 3], 'fluence', [8 1 1; 1 1 8], 'offAxisAngles', [0 10]);
-spectrum = matRad_PhotonSpectrumHistogram(table);
+spectrum = matRad_FluenceSpectrumHistogram(table);
 full = spectrum.getBinnedSpectrum(5);
 cropped = spectrum.getBinnedSpectrum(5, [0 1 2]);
 assertElementsAlmostEqual(full.fluence, [0.45 0.1 0.45], 'relative', 1e-14);
 assertElementsAlmostEqual(cropped.fluence, full.fluence(1:2) / sum(full.fluence(1:2)), 'relative', 1e-14);
 % an entry without fluence in the requested bins only contributes zero
 table.fluence = [1 1 0; 0 0 1];
-spectrum = matRad_PhotonSpectrumHistogram(table);
+spectrum = matRad_FluenceSpectrumHistogram(table);
 highBin = spectrum.getBinnedSpectrum(5, [2 3]);
 assertEqual(highBin.fluence, 1);
 
 function test_histogramInvalidInput
-assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 -1])));
-assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(struct('energyEdges', [0 1], 'fluence', [1 1])));
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 -1])));
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(struct('energyEdges', [0 1], 'fluence', [1 1])));
 invalidTable = struct('energyEdges', [0 1 2], 'fluence', [1 1; 1 1], 'offAxisAngles', [5 0]);
-assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(invalidTable));
-assertExceptionThrown(@() matRad_PhotonSpectrumHistogram(3));
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(invalidTable));
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(3));
 
 function test_fippelBinFluenceMatchesIntegral
 spectrum = helper_fippel();
@@ -215,16 +215,16 @@ assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(struct('electronEnergy'
                                                                 'offAxisAngles', [0 10])));
 
 function test_structRoundTrip
-spectra = {matRad_PhotonSpectrumHistogram(helper_mohan6File()), helper_fippel(), ...
+spectra = {matRad_FluenceSpectrumHistogram(helper_mohan6File()), helper_fippel(), ...
            matRad_PhotonSpectrumAliRogers.fromPreset('elekta6')};
 for i = 1:numel(spectra)
-    s = spectra{i}.toStruct();
-    copy = matRad_PhotonSpectrum.create(s);
+    s = struct(spectra{i});
+    copy = matRad_FluenceSpectrum.create(s);
     assertEqual(class(copy), class(spectra{i}));
     assertEqual(copy.getBinnedSpectrum(7), spectra{i}.getBinnedSpectrum(7));
 end
-assertExceptionThrown(@() matRad_PhotonSpectrum.create(struct('type', 'noSuchSpectrumType')));
-assertExceptionThrown(@() matRad_PhotonSpectrum.create(42));
+assertExceptionThrown(@() matRad_FluenceSpectrum.create(struct('type', 'noSuchSpectrumType')));
+assertExceptionThrown(@() matRad_FluenceSpectrum.create(42));
 
 function test_writeEgsnrcSpectrum
 spectrum = matRad_PhotonSpectrumAliRogers.fromPreset('varian10');
@@ -242,4 +242,76 @@ assertExceptionThrown(@() spectrum.getBinnedSpectrum(-1));
 assertExceptionThrown(@() spectrum.getBinnedSpectrum(0, [7 8]));
 
 function test_offAxisAngleFromIsoDistance
-assertElementsAlmostEqual(matRad_PhotonSpectrum.offAxisAngleFromIsoDistance([0 -200], 1000), [0 atand(0.2)], 'relative', 1e-14);
+assertElementsAlmostEqual(matRad_FluenceSpectrum.offAxisAngleFromIsoDistance([0 -200], 1000), [0 atand(0.2)], 'relative', 1e-14);
+
+function test_particleAndPlane
+% all spectrum types describe photons in an unspecified plane by default
+spectra = {matRad_FluenceSpectrumHistogram(helper_mohan6File()), helper_fippel(), ...
+           matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2))};
+for i = 1:numel(spectra)
+    assertEqual(spectra{i}.particle, 'photon');
+    assertEqual(spectra{i}.plane, 'unspecified');
+    assertTrue(isempty(spectra{i}.planeDistance));
+end
+% the Ali-Rogers presets were scored at the phantom surface at 100 cm SSD
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+assertEqual(preset.plane, 'phantomSurface');
+assertEqual(preset.planeDistance, 1000);
+% the metadata is passed on to the binned spectrum and kept in the struct
+binned = preset.getBinnedSpectrum(5);
+assertEqual({binned.particle, binned.plane, binned.planeDistance}, {'photon', 'phantomSurface', 1000});
+s = struct(preset);
+assertEqual({s.particle, s.plane, s.planeDistance}, {'photon', 'phantomSurface', 1000});
+copy = matRad_FluenceSpectrum.create(s);
+assertEqual({copy.plane, copy.planeDistance}, {'phantomSurface', 1000});
+% assigned from a struct, with or without type
+histogram = matRad_FluenceSpectrum.create(struct('energy', [1 2], 'fluence', [1 1], 'plane', 'preCollimator', ...
+                                                 'planeDistance', 450));
+assertEqual({histogram.plane, histogram.planeDistance}, {'preCollimator', 450});
+fippel = matRad_FluenceSpectrum.create(struct('type', 'fippel', 'l', 0.3, 'b', 0.6, 'maxEnergy', 6, 'plane', 'target', ...
+                                              'planeDistance', 0));
+assertEqual({fippel.plane, fippel.planeDistance}, {'target', 0});
+% the distance is written to the header of EGSnrc spectrum files
+fileName = fullfile(helper_temporaryFolder('matRad_test_spectra'), 'preCollimator.spectrum');
+histogram.writeEgsnrcSpectrum(fileName);
+data = matRad_readEgsnrcSpectrum(fileName);
+assertFalse(isempty(strfind(data.title, 'plane preCollimator at 450 mm')));
+% only the listed values are accepted
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 1], 'plane', 'isocenter')));
+assertExceptionThrown(@() matRad_FluenceSpectrumHistogram(struct('energy', [1 2], 'fluence', [1 1], 'particle', 'pion')));
+spectrum = helper_fippel();
+assertExceptionThrown(@() helper_setProperty(spectrum, 'plane', 'jaws'));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'plane', 2));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', -1));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', [1 2]));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', Inf));
+helper_setProperty(spectrum, 'plane', 'target');
+helper_setProperty(spectrum, 'planeDistance', []);
+assertEqual(spectrum.plane, 'target');
+assertTrue(isempty(spectrum.planeDistance));
+
+function helper_setProperty(spectrum, name, value)
+spectrum.(name) = value;
+
+function test_particleTypes
+% tabulated spectra can describe any particle type
+for particle = {'electron', 'positron', 'neutron', 'proton'}
+    spectrum = matRad_FluenceSpectrumHistogram(struct('energy', [0.5 1 2], 'fluence', [3 2 1], 'particle', particle{1}));
+    binned = spectrum.getBinnedSpectrum(5);
+    assertEqual(binned.particle, particle{1});
+    assertEqual(binned.fluence, [3 2 1] / 6);
+end
+helper_setProperty(spectrum, 'particle', 'photon');
+assertEqual(spectrum.particle, 'photon');
+% the half-value layer softening is a photon attenuation model
+electrons = matRad_FluenceSpectrumHistogram(struct('energy', [0.5 1 2], 'fluence', [3 2 1], 'particle', 'electron'));
+electrons.offAxisSoftening = struct('type', 'hvl');
+assertExceptionThrown(@() electrons.getBinnedSpectrum(5));
+% photon parameterizations are fixed to photons
+assertTrue(isa(helper_fippel(), 'matRad_PhotonSpectrum'));
+assertExceptionThrown(@() matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'maxEnergy', 6, 'particle', 'electron')));
+assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', 1.2, 'c2', 5, 'c3', -1.2, ...
+                                                                'particle', 'electron')));
+fippel = helper_fippel();
+assertExceptionThrown(@() helper_setProperty(fippel, 'particle', 'electron'));
+assertEqual(fippel.particle, 'photon');

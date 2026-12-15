@@ -26,7 +26,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     % therefore given as parameter vectors with one entry per off-axis angle
     % (offAxisAngles [deg]), between which the normalized spectra are
     % interpolated linearly. With a single parameter set, offAxisSoftening
-    % can be used instead (see matRad_PhotonSpectrum).
+    % can be used instead (see matRad_FluenceSpectrum).
     %
     % call:
     %   spectrum = matRad_PhotonSpectrumAliRogers(parameters)
@@ -57,7 +57,9 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     properties (Constant)
         shortName = 'aliRogers' % identifier of the spectrum type
         name = 'Ali-Rogers photon spectrum' % user readable name
-        parameterNames = {'electronEnergy', 'c1', 'c2', 'c3', 'c4', 'energySpread', 'offAxisAngles'} % stored parameters
+    end
+
+    properties (Constant, Access = protected)
         numDefaultBins = 100 % number of bins of the default binning
         annihilationEnergy = 0.511 % energy [MeV] of the annihilation photons
         lowEnergyCutOff = 0.01 % photons below this energy [MeV] are neglected
@@ -233,7 +235,10 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             % Spectrum of one of the nine validated linac beams of Ali and
             % Rogers (2012, table 5, function 13, central axis, with
             % flattening filter): Varian Clinac 4, 6, 10, 15 and 18 MV,
-            % Elekta SL25 6 and 25 MV, Siemens KD 6 and 18 MV
+            % Elekta SL25 6 and 25 MV, Siemens KD 6 and 18 MV. The fitted
+            % spectra were scored in the central 100 cm^2 of a 40 x 40 cm^2
+            % field at 100 cm SSD, so the presets are 'phantomSurface'
+            % spectra with planeDistance 1000 mm.
             matRad_cfg = MatRad_Config.instance();
             % columns: c1 [g^(1/2)/cm], c2 [g^(1/2)/cm], c3, c4 * 100 [MeV], Ee [MeV]
             table = [3.824 3.522 -1.222  0.308  3.75
@@ -252,7 +257,8 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             end
             row = table(ix, :);
             spectrum = matRad_PhotonSpectrumAliRogers(struct('c1', row(1), 'c2', row(2), 'c3', row(3), 'c4', row(4) / 100, ...
-                                                             'electronEnergy', row(5)));
+                                                             'electronEnergy', row(5), 'plane', 'phantomSurface', ...
+                                                             'planeDistance', 1000));
         end
 
         function [nodes, weights] = gaussLegendre8()

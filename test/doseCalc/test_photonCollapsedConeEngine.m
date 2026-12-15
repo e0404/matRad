@@ -257,7 +257,7 @@ spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra',
 % 6 MV machine without spectrum: the 6 MV spectrum of ompMC
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
 assertFalse(isempty(msg));
-helper_assertSameSpectrum(spectrum, matRad_PhotonSpectrumHistogram(spectrumFile));
+helper_assertSameSpectrum(spectrum, matRad_FluenceSpectrumHistogram(spectrumFile));
 data = matRad_readEgsnrcSpectrum(spectrumFile);
 binned = spectrum.getBinnedSpectrum(0);
 assertEqual(binned.energy, data.energy);
@@ -277,9 +277,9 @@ spectrum = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], ma
 assertTrue(isa(spectrum, 'matRad_PhotonSpectrumFippel'));
 given = struct('energy', 3, 'fluence', 1);
 helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(given, machine), ...
-                          matRad_PhotonSpectrumHistogram(given));
+                          matRad_FluenceSpectrumHistogram(given));
 helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(spectrumFile, machine), ...
-                          matRad_PhotonSpectrumHistogram(spectrumFile));
+                          matRad_FluenceSpectrumHistogram(spectrumFile));
 preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
 returned = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset, machine);
 % the same handle is returned (eq of handles is not available in Octave)
@@ -301,6 +301,11 @@ pln.propDoseCalc.energySpectrum = struct('type', 'noSuchSpectrumType');
 [available, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine);
 assertFalse(available);
 assertFalse(isempty(msg));
+% an electron spectrum cannot be used for the photon TERMA
+pln.propDoseCalc.energySpectrum = struct('energy', [1 2], 'fluence', [1 1], 'particle', 'electron');
+[available, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine);
+assertFalse(available);
+assertFalse(isempty(strfind(msg, 'electron')));
 
 function test_energySpectrumUsedByEngine
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
@@ -310,7 +315,7 @@ engine.calcDoseInfluence(ct, cst, stf);
 info = engine.kernelSpectrumInfo;
 assertEqual(info.kernelWeights, double(info.kernelEnergies == 2));
 assertEqual(engine.kernel.minRadius, 3);
-assertTrue(isa(engine.spectrumModel, 'matRad_PhotonSpectrumHistogram'));
+assertTrue(isa(engine.spectrumModel, 'matRad_FluenceSpectrumHistogram'));
 
 % an analytical spectrum object is binned on its native grid
 pln.propDoseCalc.energySpectrum = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
