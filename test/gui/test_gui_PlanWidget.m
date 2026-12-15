@@ -333,7 +333,7 @@ evalin('base', 'pln.propOpt.conf3D = true;');
 cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
 h = matRad_PlanWidget();
 cleanWidget = onCleanup(@() delete(h));
-assertEqual(get(h.handles.radiobutton3Dconf, 'Value'), 1);
+assertEqual(double(get(h.handles.radiobutton3Dconf, 'Value')), 1);
 set(h.handles.btnRunSequencing, 'Value', 1);
 set(h.handles.btnRunDAO, 'Value', 1);
 
@@ -341,7 +341,7 @@ helper_switchRadMode(h, 'VHEE');
 pln = evalin('base', 'pln');
 assertEqual(pln.radiationMode, 'VHEE');
 assertFalse(pln.propOpt.conf3D);
-assertEqual(get(h.handles.radiobutton3Dconf, 'Value'), 0);
+assertEqual(double(get(h.handles.radiobutton3Dconf, 'Value')), 0);
 locked = {'btnRunSequencing', 'btnRunDAO', 'radiobutton3Dconf'};
 for i = 1:numel(locked)
     assertEqual(get(h.handles.(locked{i}), 'Enable'), 'off');
@@ -358,8 +358,8 @@ helper_switchRadMode(h, 'protons');
 assertEqual(get(h.handles.btnRunDAO, 'Enable'), 'off');
 assertEqual(get(h.handles.editSequencingLevel, 'Enable'), 'off');
 helper_switchRadMode(h, 'photons');
-assertEqual(get(h.handles.btnRunSequencing, 'Value'), 1);
-assertEqual(get(h.handles.btnRunDAO, 'Value'), 1);
+assertEqual(double(get(h.handles.btnRunSequencing, 'Value')), 1);
+assertEqual(double(get(h.handles.btnRunDAO, 'Value')), 1);
 assertEqual(get(h.handles.editSequencingLevel, 'Enable'), 'on');
 for i = 1:numel(locked)
     assertEqual(get(h.handles.(locked{i}), 'Enable'), 'on');
