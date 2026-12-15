@@ -807,17 +807,11 @@ classdef matRad_PlanWidget < matRad_Widget
 
             stfGen = matRad_StfGeneratorBase.getGeneratorFromPln(pln, false);
 
-            isBrachy = strcmp(pln.radiationMode, 'brachy');
-
             set(handles.editBixelWidth, 'String', num2str(stfGen.bixelWidth));
-            if isBrachy
-                % Brachytherapy has no beams: the gantry / couch fields are
-                % reused for the needle geometry (see setBrachyLayout)
-                set(handles.editGantryAngle, 'String', num2str(stfGen.needle.seedDistance));
-                set(handles.editCouchAngle, 'String', num2str(stfGen.needle.seedsNo));
+            if strcmp(pln.radiationMode, 'brachy')
+                this.displayNeedleGeometry(stfGen);
             else
-                set(handles.editGantryAngle, 'String', num2str(stfGen.gantryAngles));
-                set(handles.editCouchAngle, 'String', num2str(stfGen.couchAngles));
+                this.displayBeamGeometry(stfGen, pln);
             end
 
             modIx = find(strcmp(pln.radiationMode, this.modalities));
@@ -831,42 +825,6 @@ classdef matRad_PlanWidget < matRad_Widget
             set(handles.popUpMenuDoseEngine, 'String', {availableEngines(:).shortName});
             selectedEngineIx = get(handles.popUpMenuDoseEngine, 'Value');
             selectedEngine = availableEngines(selectedEngineIx);
-
-            if matRad_ispropCompat(stfGen, 'numOfBeams')
-                numOfBeams = stfGen.numOfBeams;
-            else
-                numOfBeams = 1;
-            end
-
-            if isBrachy
-                % No isocenter for brachytherapy, the template root is
-                % computed by the stf generator
-                set(handles.editIsoCenter, 'String', '-', 'Enable', 'off');
-                set(handles.checkIsoCenter, 'Enable', 'off');
-            elseif isfield(pln, 'propStf') && isfield(pln.propStf, 'isoCenter')
-                % sanity check of isoCenter
-                if size(pln.propStf.isoCenter, 1) ~= numOfBeams && size(pln.propStf.isoCenter, 1) == 1
-                    pln.propStf.isoCenter = ones(numOfBeams, 1) * pln.propStf.isoCenter(1, :);
-                elseif size(pln.propStf.isoCenter, 1) ~= numOfBeams && size(pln.propStf.isoCenter, 1) ~= 1
-                    this.showError('Isocenter in plan file are inconsistent.');
-                end
-
-                if size(unique(pln.propStf.isoCenter, 'rows'), 1) == 1
-                    set(handles.editIsoCenter, 'String', regexprep(num2str((round(pln.propStf.isoCenter(1, :) * 10)) ./ 10), '\s+', ' '));
-                    set(handles.checkIsoCenter, 'Enable', 'on');
-                    if get(handles.checkIsoCenter, 'Value')
-                        set(handles.editIsoCenter, 'Enable', 'off');
-                    else
-                        set(handles.editIsoCenter, 'Enable', 'on');
-                    end
-
-                else
-                    set(handles.editIsoCenter, 'String', 'multiple isoCenter');
-                    set(handles.editIsoCenter, 'Enable', 'off');
-                    set(handles.checkIsoCenter, 'Value', 0);
-                    set(handles.checkIsoCenter, 'Enable', 'off');
-                end
-            end
 
             set(handles.editFraction, 'String', num2str(pln.numOfFractions));
 
@@ -953,76 +911,23 @@ classdef matRad_PlanWidget < matRad_Widget
             end
 
             this.getMachines();
+            this.switchEnables(); % resets options the modality does not support
             handles = this.handles;
 
-            oldGantryAngles = [];
-            oldCouchAngles = [];
-
-            % evalin pln (if existent) in order to decide whether isoCenter should be calculated
-            % automatically
             if evalin('base', 'exist(''pln'',''var'')')
                 pln = evalin('base', 'pln');
-                if isfield(pln, 'propStf') && isfield(pln.propStf, 'gantryAngles') && isfield(pln.propStf, 'couchAngles')
-                    oldGantryAngles = pln.propStf.gantryAngles;
-                    oldCouchAngles  = pln.propStf.couchAngles;
-                end
             end
 
             contents            = get(handles.popupRadMode, 'String');
             pln.radiationMode   = contents{get(handles.popupRadMode, 'Value')};
-            isBrachy            = strcmp(pln.radiationMode, 'brachy');
 
-            pln.propStf.bixelWidth      = this.parseStringAsNum(get(handles.editBixelWidth, 'String'), false); % [mm] / also corresponds to lateral spot spacing for particles / template grid distance for brachy
+            % [mm] / also corresponds to lateral spot spacing for particles / template grid distance for brachy
+            pln.propStf.bixelWidth = this.parseStringAsNum(get(handles.editBixelWidth, 'String'), false);
 
-            if isBrachy
-                % Brachytherapy: needles through a template instead of beams
-                oldNeedle = [];
-                if isfield(pln.propStf, 'needle')
-                    oldNeedle = pln.propStf.needle;
-                end
-                pln.propStf.needle.seedDistance = this.parseStringAsNum(get(handles.editGantryAngle, 'String'), false); % [mm]
-                pln.propStf.needle.seedsNo      = this.parseStringAsNum(get(handles.editCouchAngle, 'String'), false);
-                if ~isfield(pln.propStf, 'template') || ~isstruct(pln.propStf.template) || ~isfield(pln.propStf.template, 'type')
-                    pln.propStf.template.type = 'checkerboard';
-                end
-                % remove external beam geometry which is not understood by the brachy stf generator
-                pln.propStf = this.removeFields(pln.propStf, {'gantryAngles', 'couchAngles', 'isoCenter', 'numOfBeams'});
-                if ~isequal(pln.propStf.needle, oldNeedle)
-                    this.plotPlan = true;
-                end
+            if strcmp(pln.radiationMode, 'brachy')
+                pln = this.readNeedleGeometry(pln);
             else
-                % remove brachytherapy geometry which is not understood by the external beam stf generators
-                pln.propStf = this.removeFields(pln.propStf, {'needle', 'template'});
-                pln.propStf.gantryAngles    = this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true); % [°]
-                pln.propStf.couchAngles     = this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true); % [°]
-            end
-
-            if ~isBrachy && (~isequal(pln.propStf.gantryAngles, oldGantryAngles) || ~isequal(pln.propStf.couchAngles, oldCouchAngles))
-
-                pln.propStf.gantryAngles    = this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true); % [°]
-                pln.propStf.couchAngles     = this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true); % [°]
-
-                objectTag = get(hObject, 'Tag'); % Returns empty if hObject is empty, no check required
-
-                if ~isempty(objectTag) && (strcmp(objectTag, 'editGantryAngle') || strcmp(objectTag, 'editCouchAngle'))
-                    if numel(this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true)) < numel(this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true)) % Feature: autofill couch angles to single plane by entering a single value
-                        couchGantryDifference = numel(this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true)) - numel(this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true));
-                        pln.propStf.couchAngles     = [this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true) zeros(1, couchGantryDifference)];
-                    elseif  numel(this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true)) > numel(this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true)) % Feature: autofill couch angles to single plane by entering a single value
-                        couchGantryDifference = numel(this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true)) - numel(this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true));
-                        pln.propStf.couchAngles     = pln.propStf.couchAngles(1:end - couchGantryDifference);
-                    end
-                end
-                this.plotPlan = true;
-            end
-
-            if ~isBrachy
-                numOfBeams = numel(pln.propStf.gantryAngles);
-
-                isoStr = get(handles.editIsoCenter, 'String');
-                if ~isequal(isoStr, 'multiple isoCenter')
-                    pln.propStf.isoCenter = this.parseStringAsNum(isoStr, true);
-                end
+                pln = this.readBeamGeometry(pln, hObject);
             end
 
             % switch machines depending on radmode selection
@@ -1059,16 +964,6 @@ classdef matRad_PlanWidget < matRad_Widget
                 this.showWarning(ME.message);
             end
 
-            if isBrachy
-                % Brachytherapy only supports physical dose & nominal scenario
-                ix = find(strcmp(contentQuantityOpt, 'physicalDose'));
-                set(handles.popMenuQuantityOpt, 'Value', ix);
-                ix = find(strcmp(contentMultScen, 'nomScen'));
-                if ~isempty(ix)
-                    set(handles.popMenuMultScen, 'Value', ix);
-                end
-            end
-
             pln.propOpt.quantityOpt = contentQuantityOpt{get(handles.popMenuQuantityOpt, 'Value')};
 
             if evalin('base', 'exist(''ct'')')
@@ -1078,55 +973,10 @@ classdef matRad_PlanWidget < matRad_Widget
                 pln.multScen =  matRad_multScen(ct, contentMultScen{get(handles.popMenuMultScen, 'Value')});
             end
 
-            % checkIsoCenter checkbox
-            W = evalin('base', 'whos');
-            doesPlnExist = ismember('pln', {W(:).name}) && evalin('base', 'exist(''cst'')') && evalin('base', 'exist(''ct'')');
-            if isBrachy
-                % no isocenter for brachytherapy
-                set(handles.editIsoCenter, 'String', '-', 'Enable', 'off');
-            elseif get(handles.checkIsoCenter, 'Value') && doesPlnExist
-                try
-
-                    if ~isfield(pln.propStf, 'isoCenter')
-                        pln.propStf.isoCenter = NaN;
-                    end
-                    tmpIsoCenter = matRad_getIsoCenter(evalin('base', 'cst'), evalin('base', 'ct'));
-                    if ~isequal(tmpIsoCenter, pln.propStf.isoCenter)
-                        pln.propStf.isoCenter = ones(numOfBeams, 1) * tmpIsoCenter;
-                        % handles.State = 1;
-                        % UpdateState(handles);
-                    end
-                    set(handles.editIsoCenter, 'String', regexprep(num2str((round(tmpIsoCenter * 10)) ./ 10), '\s+', ' '));
-                    set(handles.editIsoCenter, 'Enable', 'off');
-                    assignin('base', 'pln', pln);
-                catch ME
-                    this.showWarning('could not set isocenter in pln update! Reason: %s\n', ME.message);
-                end
-            else
-                set(handles.editIsoCenter, 'Enable', 'on');
-            end
             contents   = get(handles.popUpMenuSequencer, 'String');
             pln.propSeq.sequencer = contents{get(handles.popUpMenuSequencer, 'Value')};
             pln.propSeq.numLevels = this.parseStringAsNum(get(handles.editSequencingLevel, 'String'), false);
-            pln.propOpt.conf3D = logical(get(handles.radiobutton3Dconf, 'Value')) && ~isBrachy;
-
-            if ~isBrachy && evalin('base', 'exist(''cst'')')
-                try
-                    cst = evalin('base', 'cst');
-                    if (sum(strcmp('TARGET', cst(:, 3))) > 0 && get(handles.checkIsoCenter, 'Value')) || ...
-                            (sum(strcmp('TARGET', cst(:, 3))) > 0 && ~isfield(pln.propStf, 'isoCenter'))
-                        pln.propStf.isoCenter = ones(numOfBeams, 1) * matRad_getIsoCenter(cst, ct);
-                        set(handles.checkIsoCenter, 'Value', 1);
-                    else
-                        if ~strcmp(get(handles.editIsoCenter, 'String'), 'multiple isoCenter')
-                            pln.propStf.isoCenter = ones(numOfBeams, 1) * str2num(get(handles.editIsoCenter, 'String'));
-                        end
-                    end
-                catch ME
-
-                    this.showWarning('Could not set isocenter in pln update! Reason: %s\n', ME.message);
-                end
-            end
+            pln.propOpt.conf3D = logical(get(handles.radiobutton3Dconf, 'Value'));
 
             handles.pln = pln;
             assignin('base', 'pln', pln);
@@ -1143,130 +993,69 @@ classdef matRad_PlanWidget < matRad_Widget
 
     methods (Access = private)
 
+        % Options that are available for a radiation modality. This is the only
+        % place to edit when a modality should offer more or fewer options
+        function options = getModalityOptions(~, radiationMode)
+            options = struct('quantityOpt', true, 'bioModel', false, 'multScen', true, 'conf3D', false, 'sequencing', false);
+
+            switch radiationMode
+                case 'photons'
+                    options.conf3D      = true;
+                    options.sequencing  = true;
+                case {'protons', 'helium', 'carbon', 'oxygen'}
+                    options.bioModel    = true;
+                    options.conf3D      = true;
+                case 'brachy'
+                    options.quantityOpt = false;
+                    options.multScen    = false;
+            end
+        end
+
         % Enable/disable functionality in PlnWidget depending on the active
-        % Radmode
+        % Radmode. Menus and 3D conformal are reset to their neutral value if not available
         function switchEnables(this)
             handles = this.handles;
-            hObject = handles.popupRadMode;
 
-            contents      = cellstr(get(hObject, 'String'));
-            RadIdentifier = contents{get(hObject, 'Value')};
-            contentPopUpQuantityOpt  = get(handles.popMenuQuantityOpt, 'String');
-            contentPopUpBioModel = get(handles.popMenuBioModel, 'String');
-            switch RadIdentifier
-                case 'photons'
+            radiationModes = cellstr(get(handles.popupRadMode, 'String'));
+            radiationMode  = radiationModes{get(handles.popupRadMode, 'Value')};
+            options        = this.getModalityOptions(radiationMode);
+            onOff          = {'off', 'on'};
 
-                    set(handles.popMenuQuantityOpt, 'Enable', 'on');
-                    %                     ix = find(strcmp(contentPopUpQuantityOpt,'physicalDose'));
-                    %                     set(handles.popMenuQuantityOpt,'Value',ix);
-                    ix = find(strcmp(contentPopUpBioModel, 'none'));
-                    set(handles.popMenuBioModel, 'Value', ix);
-                    set(handles.popMenuBioModel, 'Enable', 'off');
-                    set(handles.btnSetTissue, 'Enable', 'off');
+            this.setPopupAvailable(handles.popMenuQuantityOpt, options.quantityOpt, 'physicalDose');
+            this.setPopupAvailable(handles.popMenuBioModel, options.bioModel, 'none');
+            this.setPopupAvailable(handles.popMenuMultScen, options.multScen, 'nomScen');
 
-                    set(handles.btnRunSequencing, 'Enable', 'on');
-                    set(handles.btnRunDAO, 'Enable', 'on');
-                    set(handles.radiobutton3Dconf, 'Enable', 'on');
-                    set(handles.txtSequencing, 'Enable', 'on');
-                    set(handles.editSequencingLevel, 'Enable', 'on');
-                    set(handles.popUpMenuSequencer, 'Enable', 'on');
-                    set(handles.txtSequencer, 'Enable', 'on');
-                    set(handles.popMenuMultScen, 'Enable', 'on');
-
-                    if ~(get(handles.btnRunSequencing, 'Value') || get(handles.btnRunDAO, 'Value'))
-
-                        set(handles.txtSequencing, 'Enable', 'off');
-                        set(handles.editSequencingLevel, 'Enable', 'off');
-                        set(handles.popUpMenuSequencer, 'Enable', 'off');
-                        set(handles.txtSequencer, 'Enable', 'off');
-                    else
-                        set(handles.txtSequencing, 'Enable', 'on');
-                        set(handles.editSequencingLevel, 'Enable', 'on');
-                        set(handles.popUpMenuSequencer, 'Enable', 'on');
-                        set(handles.txtSequencer, 'Enable', 'on');
-                    end
-
-                case 'protons'
-                    set(handles.popMenuQuantityOpt, 'Enable', 'on');
-                    set(handles.popMenuBioModel, 'Enable', 'on');
-                    set(handles.popMenuMultScen, 'Enable', 'on');
-                    set(handles.btnSetTissue, 'Enable', 'on');
-
-                    set(handles.btnRunSequencing, 'Enable', 'off');
-                    set(handles.btnRunDAO, 'Enable', 'off');
-                    set(handles.radiobutton3Dconf, 'Enable', 'on');
-                    set(handles.txtSequencing, 'Enable', 'off');
-                    set(handles.editSequencingLevel, 'Enable', 'off');
-                    set(handles.popUpMenuSequencer, 'Enable', 'off');
-                    set(handles.txtSequencer, 'Enable', 'off');
-
-                case 'carbon'
-
-                    set(handles.popMenuQuantityOpt, 'Enable', 'on');
-                    set(handles.popMenuBioModel, 'Enable', 'on');
-                    set(handles.btnSetTissue, 'Enable', 'on');
-                    set(handles.popMenuMultScen, 'Enable', 'on');
-
-                    set(handles.btnRunSequencing, 'Enable', 'off');
-                    set(handles.btnRunDAO, 'Enable', 'off');
-                    set(handles.radiobutton3Dconf, 'Enable', 'on');
-                    set(handles.txtSequencing, 'Enable', 'off');
-                    set(handles.editSequencingLevel, 'Enable', 'off');
-                    set(handles.popUpMenuSequencer, 'Enable', 'off');
-                    set(handles.txtSequencer, 'Enable', 'off');
-
-                case 'oxygen'
-
-                    set(handles.popMenuQuantityOpt, 'Enable', 'on');
-                    set(handles.popMenuBioModel, 'Enable', 'on');
-                    set(handles.btnSetTissue, 'Enable', 'on');
-                    set(handles.popMenuMultScen, 'Enable', 'on');
-
-                    set(handles.btnRunSequencing, 'Enable', 'off');
-                    set(handles.btnRunDAO, 'Enable', 'off');
-                    set(handles.radiobutton3Dconf, 'Enable', 'on');
-                    set(handles.txtSequencing, 'Enable', 'off');
-                    set(handles.editSequencingLevel, 'Enable', 'off');
-                    set(handles.popUpMenuSequencer, 'Enable', 'off');
-                    set(handles.txtSequencer, 'Enable', 'off');
-
-                case 'brachy'
-                    % Brachytherapy: physical dose only, no biological model,
-                    % no robustness scenarios, no sequencing / DAO / 3D conformal
-                    ix = find(strcmp(contentPopUpQuantityOpt, 'physicalDose'));
-                    set(handles.popMenuQuantityOpt, 'Value', ix, 'Enable', 'off');
-                    ix = find(strcmp(contentPopUpBioModel, 'none'));
-                    if ~isempty(ix)
-                        set(handles.popMenuBioModel, 'Value', ix);
-                    end
-                    set(handles.popMenuBioModel, 'Enable', 'off');
-                    set(handles.btnSetTissue, 'Enable', 'off');
-                    set(handles.popMenuMultScen, 'Enable', 'off');
-
-                    set(handles.btnRunSequencing, 'Value', 0, 'Enable', 'off');
-                    set(handles.btnRunDAO, 'Value', 0, 'Enable', 'off');
-                    set(handles.radiobutton3Dconf, 'Value', 0, 'Enable', 'off');
-                    set(handles.txtSequencing, 'Enable', 'off');
-                    set(handles.editSequencingLevel, 'Enable', 'off');
-                    set(handles.popUpMenuSequencer, 'Enable', 'off');
-                    set(handles.txtSequencer, 'Enable', 'off');
-
-                    set(handles.editIsoCenter, 'Enable', 'off');
-                    set(handles.checkIsoCenter, 'Enable', 'off');
+            % 3D conformal is applied for every modality, so it has to be switched off if not available
+            set(handles.radiobutton3Dconf, 'Enable', onOff{1 + options.conf3D});
+            if ~options.conf3D
+                set(handles.radiobutton3Dconf, 'Value', 0);
             end
 
-            this.handles = handles;
-            this.setBrachyLayout(strcmp(RadIdentifier, 'brachy'));
-            handles = this.handles;
+            % Sequencing / DAO only run for photons, so the buttons keep their
+            % state for when the user switches back
+            set([handles.btnRunSequencing, handles.btnRunDAO], 'Enable', onOff{1 + options.sequencing});
 
-            selectedQuantityOpt = get(handles.popMenuQuantityOpt, 'Value');
-            if strcmp(contentPopUpQuantityOpt{selectedQuantityOpt}, 'physicalDose')
-                set(handles.btnSetTissue, 'Enable', 'off');
+            % sequencing parameters are only needed if sequencing or DAO is selected
+            runSequencing = options.sequencing && (get(handles.btnRunSequencing, 'Value') || get(handles.btnRunDAO, 'Value'));
+            set([handles.txtSequencing, handles.editSequencingLevel, handles.popUpMenuSequencer, handles.txtSequencer], ...
+                'Enable', onOff{1 + runSequencing});
+
+            % tissue parameters are only needed for biological quantities
+            quantities    = get(handles.popMenuQuantityOpt, 'String');
+            isBioQuantity = ~strcmp(quantities{get(handles.popMenuQuantityOpt, 'Value')}, 'physicalDose');
+            set(handles.btnSetTissue, 'Enable', onOff{1 + isBioQuantity});
+
+            this.setBrachyLayout(strcmp(radiationMode, 'brachy'));
+        end
+
+        % Enable a popup menu, or lock it to the given entry
+        function setPopupAvailable(this, hPopup, isAvailable, lockedEntry)
+            if isAvailable
+                set(hPopup, 'Enable', 'on');
             else
-                set(handles.btnSetTissue, 'Enable', 'on');
+                this.selectPopupEntry(hPopup, lockedEntry);
+                set(hPopup, 'Enable', 'off');
             end
-
-            this.handles = handles;
         end
 
         function setBrachyLayout(this, isBrachy)
@@ -1306,6 +1095,192 @@ classdef matRad_PlanWidget < matRad_Widget
             this.handles = handles;
         end
 
+        % Show the beam geometry and isocenter of the plan
+        function displayBeamGeometry(this, stfGen, pln)
+            handles = this.handles;
+
+            set(handles.editGantryAngle, 'String', num2str(stfGen.gantryAngles));
+            set(handles.editCouchAngle, 'String', num2str(stfGen.couchAngles));
+
+            if ~isfield(pln, 'propStf') || ~isfield(pln.propStf, 'isoCenter')
+                return
+            end
+
+            if matRad_ispropCompat(stfGen, 'numOfBeams')
+                numOfBeams = stfGen.numOfBeams;
+            else
+                numOfBeams = 1;
+            end
+
+            % sanity check of isoCenter
+            isoCenter = pln.propStf.isoCenter;
+            if size(isoCenter, 1) ~= numOfBeams && size(isoCenter, 1) ~= 1
+                this.showError('Isocenter in plan file are inconsistent.');
+            end
+
+            if size(unique(isoCenter, 'rows'), 1) == 1
+                set(handles.editIsoCenter, 'String', regexprep(num2str((round(isoCenter(1, :) * 10)) ./ 10), '\s+', ' '));
+                set(handles.checkIsoCenter, 'Enable', 'on');
+                if get(handles.checkIsoCenter, 'Value')
+                    set(handles.editIsoCenter, 'Enable', 'off');
+                else
+                    set(handles.editIsoCenter, 'Enable', 'on');
+                end
+            else
+                set(handles.editIsoCenter, 'String', 'multiple isoCenter', 'Enable', 'off');
+                set(handles.checkIsoCenter, 'Value', 0, 'Enable', 'off');
+            end
+        end
+
+        % Show the needle geometry in the gantry / couch fields (see
+        % setBrachyLayout). There is no isocenter for brachytherapy, the
+        % template root is computed by the stf generator
+        function displayNeedleGeometry(this, stfGen)
+            handles = this.handles;
+
+            set(handles.editGantryAngle, 'String', num2str(stfGen.needle.seedDistance));
+            set(handles.editCouchAngle, 'String', num2str(stfGen.needle.seedsNo));
+            set(handles.editIsoCenter, 'String', '-', 'Enable', 'off');
+            set(handles.checkIsoCenter, 'Enable', 'off');
+        end
+
+        % Write beam angles and isocenter from the edit fields to the pln
+        function pln = readBeamGeometry(this, pln, hObject)
+            handles = this.handles;
+
+            oldGantryAngles = [];
+            oldCouchAngles  = [];
+            if isfield(pln.propStf, 'gantryAngles') && isfield(pln.propStf, 'couchAngles')
+                oldGantryAngles = pln.propStf.gantryAngles;
+                oldCouchAngles  = pln.propStf.couchAngles;
+            end
+
+            gantryAngles = this.parseStringAsNum(get(handles.editGantryAngle, 'String'), true); % [°]
+            couchAngles  = this.parseStringAsNum(get(handles.editCouchAngle, 'String'), true); % [°]
+            numOfBeams   = numel(gantryAngles);
+
+            if ~isequal(gantryAngles, oldGantryAngles) || ~isequal(couchAngles, oldCouchAngles)
+                % Feature: match the number of couch angles to the gantry
+                % angles by filling up with zeros or truncating
+                objectTag = get(hObject, 'Tag'); % Returns empty if hObject is empty, no check required
+                if ~isempty(objectTag) && any(strcmp(objectTag, {'editGantryAngle', 'editCouchAngle'}))
+                    couchAngles = [couchAngles zeros(1, numOfBeams - numel(couchAngles))];
+                    couchAngles = couchAngles(1:numOfBeams);
+                end
+                this.plotPlan = true;
+            end
+
+            % remove brachytherapy geometry which is not understood by the external beam stf generators
+            pln.propStf = this.removeFields(pln.propStf, {'needle', 'template'});
+            pln.propStf.gantryAngles = gantryAngles;
+            pln.propStf.couchAngles  = couchAngles;
+
+            pln = this.readIsoCenter(pln, numOfBeams);
+        end
+
+        % Write the needle geometry from the edit fields to the pln:
+        % needles through a template instead of beams
+        function pln = readNeedleGeometry(this, pln)
+            handles = this.handles;
+
+            oldNeedle = [];
+            if isfield(pln.propStf, 'needle')
+                oldNeedle = pln.propStf.needle;
+            end
+            pln.propStf.needle.seedDistance = this.parseStringAsNum(get(handles.editGantryAngle, 'String'), false); % [mm]
+            pln.propStf.needle.seedsNo      = this.parseStringAsNum(get(handles.editCouchAngle, 'String'), false);
+            if ~isequal(pln.propStf.needle, oldNeedle)
+                this.plotPlan = true;
+            end
+
+            if ~isfield(pln.propStf, 'template') || ~isstruct(pln.propStf.template) || ~isfield(pln.propStf.template, 'type')
+                pln.propStf.template.type = 'checkerboard';
+            end
+
+            % remove external beam geometry which is not understood by the brachy stf generator
+            pln.propStf = this.removeFields(pln.propStf, {'gantryAngles', 'couchAngles', 'isoCenter', 'numOfBeams'});
+            set(handles.editIsoCenter, 'String', '-', 'Enable', 'off');
+        end
+
+        % Write the isocenter to the pln, either from the edit field or
+        % computed from the target if the auto checkbox is ticked
+        function pln = readIsoCenter(this, pln, numOfBeams)
+            handles = this.handles;
+
+            isoStr = get(handles.editIsoCenter, 'String');
+            if ~isequal(isoStr, 'multiple isoCenter')
+                pln.propStf.isoCenter = this.parseStringAsNum(isoStr, true);
+            end
+
+            hasCst       = evalin('base', 'exist(''cst'')');
+            hasWorkspace = evalin('base', 'exist(''pln'',''var'')') && hasCst && evalin('base', 'exist(''ct'')');
+
+            if get(handles.checkIsoCenter, 'Value') && hasWorkspace
+                try
+                    if ~isfield(pln.propStf, 'isoCenter')
+                        pln.propStf.isoCenter = NaN;
+                    end
+                    tmpIsoCenter = matRad_getIsoCenter(evalin('base', 'cst'), evalin('base', 'ct'));
+                    if ~isequal(tmpIsoCenter, pln.propStf.isoCenter)
+                        pln.propStf.isoCenter = ones(numOfBeams, 1) * tmpIsoCenter;
+                    end
+                    set(handles.editIsoCenter, 'String', regexprep(num2str((round(tmpIsoCenter * 10)) ./ 10), '\s+', ' '));
+                    set(handles.editIsoCenter, 'Enable', 'off');
+                catch ME
+                    this.showWarning('could not set isocenter in pln update! Reason: %s\n', ME.message);
+                end
+            else
+                set(handles.editIsoCenter, 'Enable', 'on');
+            end
+
+            if hasCst
+                try
+                    cst = evalin('base', 'cst');
+                    hasTarget = any(strcmp('TARGET', cst(:, 3)));
+                    if hasTarget && (get(handles.checkIsoCenter, 'Value') || ~isfield(pln.propStf, 'isoCenter'))
+                        pln.propStf.isoCenter = ones(numOfBeams, 1) * matRad_getIsoCenter(cst, evalin('base', 'ct'));
+                        set(handles.checkIsoCenter, 'Value', 1);
+                    elseif ~strcmp(get(handles.editIsoCenter, 'String'), 'multiple isoCenter')
+                        pln.propStf.isoCenter = ones(numOfBeams, 1) * str2num(get(handles.editIsoCenter, 'String'));
+                    end
+                catch ME
+                    this.showWarning('Could not set isocenter in pln update! Reason: %s\n', ME.message);
+                end
+            end
+        end
+
+        % Set the geometry fields to defaults after switching from external
+        % beam modalities to brachytherapy or back
+        function resetGeometryFields(this, isBrachy)
+            handles = this.handles;
+
+            if isBrachy
+                brachyDefaults = matRad_StfGeneratorBrachy();
+                set(handles.editBixelWidth, 'String', num2str(brachyDefaults.bixelWidth));
+                set(handles.editGantryAngle, 'String', num2str(brachyDefaults.needle.seedDistance));
+                set(handles.editCouchAngle, 'String', num2str(brachyDefaults.needle.seedsNo));
+                set(handles.editFraction, 'String', '1');
+            else
+                matRad_cfg = MatRad_Config.instance();
+                set(handles.editBixelWidth, 'String', num2str(matRad_cfg.defaults.propStf.bixelWidth));
+                set(handles.editGantryAngle, 'String', '0');
+                set(handles.editCouchAngle, 'String', '0');
+                set(handles.editIsoCenter, 'String', '0 0 0');
+                set(handles.checkIsoCenter, 'Enable', 'on', 'Value', 1);
+                set(handles.popMenuQuantityOpt, 'Enable', 'on');
+                set(handles.popMenuMultScen, 'Enable', 'on');
+                set(handles.editFraction, 'String', '30');
+            end
+        end
+
+        % Select an entry of a popup menu by name, if it is available
+        function selectPopupEntry(~, hPopup, entry)
+            ix = find(strcmp(get(hPopup, 'String'), entry), 1);
+            if ~isempty(ix)
+                set(hPopup, 'Value', ix);
+            end
+        end
+
         function manageRadModeSpecificDisplay(this)
             handles = this.handles;
             hObject = this.popupRadMode('hObject');
@@ -1324,7 +1299,6 @@ classdef matRad_PlanWidget < matRad_Widget
 
             allRadiationModes      = cellstr(get(hObject, 'String'));
             newRadiationMode = allRadiationModes{get(hObject, 'Value')};
-            optimizationQuantityPopUpContents  = get(handles.popMenuQuantityOpt, 'String');
 
             % Now get pln and stop if nothing changed
             try
@@ -1338,36 +1312,18 @@ classdef matRad_PlanWidget < matRad_Widget
                 pln = evalin('base', 'pln');
             end
 
-            if any(strcmp(newRadiationMode, {'protons', 'helium', 'carbon', 'oxygen'}))
-                ix = find(strcmp(optimizationQuantityPopUpContents, 'RBExDose'));
-                set(handles.popMenuQuantityOpt, 'Value', ix);
+            options = this.getModalityOptions(newRadiationMode);
+            if options.bioModel
+                this.selectPopupEntry(handles.popMenuQuantityOpt, 'RBExDose');
+            else
+                this.selectPopupEntry(handles.popMenuQuantityOpt, 'physicalDose');
             end
 
-            if any(strcmp(newRadiationMode, {'photons', 'VHEE', 'brachy'}))
-                ix = find(strcmp(optimizationQuantityPopUpContents, 'physicalDose'));
-                set(handles.popMenuQuantityOpt, 'Value', ix);
-            end
-
-            % The geometry fields have a different meaning for brachytherapy
-            % (template grid / seed distance / seeds per needle), so we reset
-            % them to sensible defaults when switching between the two worlds
-            wasBrachy = strcmp(pln.radiationMode, 'brachy');
-            isBrachy  = strcmp(newRadiationMode, 'brachy');
-            if isBrachy && ~wasBrachy
-                brachyDefaults = matRad_StfGeneratorBrachy();
-                set(handles.editBixelWidth, 'String', num2str(brachyDefaults.bixelWidth));
-                set(handles.editGantryAngle, 'String', num2str(brachyDefaults.needle.seedDistance));
-                set(handles.editCouchAngle, 'String', num2str(brachyDefaults.needle.seedsNo));
-                set(handles.editFraction, 'String', '1');
-            elseif wasBrachy && ~isBrachy
-                set(handles.editBixelWidth, 'String', num2str(matRad_cfg.defaults.propStf.bixelWidth));
-                set(handles.editGantryAngle, 'String', '0');
-                set(handles.editCouchAngle, 'String', '0');
-                set(handles.editIsoCenter, 'String', '0 0 0');
-                set(handles.checkIsoCenter, 'Enable', 'on', 'Value', 1);
-                set(handles.popMenuQuantityOpt, 'Enable', 'on');
-                set(handles.popMenuMultScen, 'Enable', 'on');
-                set(handles.editFraction, 'String', '30');
+            % The geometry fields have a different meaning for brachytherapy,
+            % so we reset them when switching between the two worlds
+            isBrachy = strcmp(newRadiationMode, 'brachy');
+            if isBrachy ~= strcmp(pln.radiationMode, 'brachy')
+                this.resetGeometryFields(isBrachy);
             end
 
             pln.radiationMode = newRadiationMode;
@@ -1408,40 +1364,16 @@ classdef matRad_PlanWidget < matRad_Widget
                 this.showWarning('Dose Engine & Bio Model Update Failed!', ME);
             end
 
-            % new radiation modality is photons -> just keep physicalDose
+            % remove biological quantities the new modality does not provide
             try
-                AllVarNames = evalin('base', 'who');
-                if  ismember('resultGUI', AllVarNames)
+                if evalin('base', 'exist(''resultGUI'',''var'')')
                     resultGUI = evalin('base', 'resultGUI');
-                    radMode = allRadiationModes(get(hObject, 'Value'));
-                    if any(strcmp(radMode, {'photons', 'brachy', 'VHEE'}))
-                        if isfield(resultGUI, 'alpha')
-                            resultGUI = rmfield(resultGUI, 'alpha');
-                        end
-                        if isfield(resultGUI, 'beta')
-                            resultGUI = rmfield(resultGUI, 'beta');
-                        end
-                        if isfield(resultGUI, 'RBExDose')
-                            resultGUI = rmfield(resultGUI, 'RBExDose');
-                        end
-                        if isfield(resultGUI, 'RBE')
-                            resultGUI = rmfield(resultGUI, 'RBE');
-                        end
-                        assignin('base', 'resultGUI', resultGUI);
-                        % handles = updateIsoDoseLineCache(handles);
-                    elseif strcmp(radMode, 'protons')
-                        if isfield(resultGUI, 'alpha')
-                            resultGUI = rmfield(resultGUI, 'alpha');
-                        end
-                        if isfield(resultGUI, 'beta')
-                            resultGUI = rmfield(resultGUI, 'beta');
-                        end
-                        if isfield(resultGUI, 'RBE')
-                            resultGUI = rmfield(resultGUI, 'RBE');
-                        end
+                    if ~options.bioModel
+                        resultGUI = this.removeFields(resultGUI, {'alpha', 'beta', 'RBExDose', 'RBE'});
+                    elseif strcmp(newRadiationMode, 'protons')
+                        resultGUI = this.removeFields(resultGUI, {'alpha', 'beta', 'RBE'});
                     end
                     assignin('base', 'resultGUI', resultGUI);
-                    % handles = updateIsoDoseLineCache(handles);
                 end
             catch ME
                 this.showWarning("Result Cleanup Failed!", ME);

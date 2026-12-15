@@ -291,4 +291,78 @@ assertEqual(pln.radiationMode, 'brachy');
 assertEqual(pln.propStf.needle.seedDistance, brachyDefaults.needle.seedDistance);
 assertFalse(isfield(pln.propStf, 'gantryAngles'));
 
+function test_planWidgetMatchCouchAngles
+% couch angles are filled with zeros / truncated to the number of gantry angles
+evalin('base', 'load photons_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+set(h.handles.editCouchAngle, 'String', '10');
+set(h.handles.editGantryAngle, 'String', '0 90 180');
+helper_runCallback(h.handles.editGantryAngle);
+pln = evalin('base', 'pln');
+assertEqual(pln.propStf.gantryAngles, [0 90 180]);
+assertEqual(pln.propStf.couchAngles, [10 0 0]);
+assertEqual(size(pln.propStf.isoCenter), [3 3]);
+
+set(h.handles.editCouchAngle, 'String', '10 20 30 40');
+helper_runCallback(h.handles.editCouchAngle);
+pln = evalin('base', 'pln');
+assertEqual(pln.propStf.couchAngles, [10 20 30]);
+
+function test_planWidgetHeliumEnablesAfterBrachy
+% helium offers the same options as the other particles, whatever was active before
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+
+helper_switchRadMode(h, 'helium');
+assertEqual(get(h.handles.popMenuBioModel, 'Enable'), 'on');
+assertEqual(get(h.handles.popMenuQuantityOpt, 'Enable'), 'on');
+assertEqual(get(h.handles.popMenuMultScen, 'Enable'), 'on');
+assertEqual(get(h.handles.radiobutton3Dconf, 'Enable'), 'on');
+assertEqual(get(h.handles.btnRunSequencing, 'Enable'), 'off');
+assertEqual(get(h.handles.btnRunDAO, 'Enable'), 'off');
+
+function test_planWidgetVHEENoSequencingAnd3Dconf
+% photon settings for sequencing / DAO / 3D conformal must not carry over to VHEE
+evalin('base', 'load photons_testData.mat');
+evalin('base', 'pln.propOpt.conf3D = true;');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+assertEqual(get(h.handles.radiobutton3Dconf, 'Value'), 1);
+set(h.handles.btnRunSequencing, 'Value', 1);
+set(h.handles.btnRunDAO, 'Value', 1);
+
+helper_switchRadMode(h, 'VHEE');
+pln = evalin('base', 'pln');
+assertEqual(pln.radiationMode, 'VHEE');
+assertFalse(pln.propOpt.conf3D);
+assertEqual(get(h.handles.radiobutton3Dconf, 'Value'), 0);
+locked = {'btnRunSequencing', 'btnRunDAO', 'radiobutton3Dconf'};
+for i = 1:numel(locked)
+    assertEqual(get(h.handles.(locked{i}), 'Enable'), 'off');
+end
+assertEqual(get(h.handles.popUpMenuSequencer, 'Enable'), 'off');
+assertEqual(get(h.handles.editSequencingLevel, 'Enable'), 'off');
+assertEqual(get(h.handles.popMenuBioModel, 'Enable'), 'off');
+assertEqual(get(h.handles.popMenuQuantityOpt, 'Enable'), 'on');
+assertEqual(get(h.handles.popMenuMultScen, 'Enable'), 'on');
+
+% back to photons: everything is available again and the sequencing / DAO
+% selection is kept, also after visiting a particle modality
+helper_switchRadMode(h, 'protons');
+assertEqual(get(h.handles.btnRunDAO, 'Enable'), 'off');
+assertEqual(get(h.handles.editSequencingLevel, 'Enable'), 'off');
+helper_switchRadMode(h, 'photons');
+assertEqual(get(h.handles.btnRunSequencing, 'Value'), 1);
+assertEqual(get(h.handles.btnRunDAO, 'Value'), 1);
+assertEqual(get(h.handles.editSequencingLevel, 'Enable'), 'on');
+for i = 1:numel(locked)
+    assertEqual(get(h.handles.(locked{i}), 'Enable'), 'on');
+end
+
 %TODO: Test Buttons
