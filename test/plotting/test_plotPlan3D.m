@@ -82,3 +82,41 @@ close(hFig);
 matRad_plotPlan3D(hAx, pln, stf);
 assertFalse(isempty(get(hAx, 'Children')));
 close(hFig);
+
+function test_photonBeamsInGridCoords
+% with a grid, the beams are drawn in the cube coordinates of the 3D view
+load photons_testData.mat pln stf ct;
+numOfBeams = numel(pln.propStf.gantryAngles);
+pln.propStf.isoCenter = repmat(pln.propStf.isoCenter(1, :), numOfBeams, 1);
+isoCube = matRad_world2cubeCoords(pln.propStf.isoCenter(1, :), ct);
+
+% from pln only: the central rays end in the isocenter
+[hFig, hAx] = helper_axes();
+matRad_plotPlan3D(hAx, pln, [], ct);
+hLines = findobj(hAx, 'Type', 'line', 'LineStyle', '-');
+numEndInIso = 0;
+for i = 1:numel(hLines)
+    x = get(hLines(i), 'XData');
+    y = get(hLines(i), 'YData');
+    z = get(hLines(i), 'ZData');
+    numEndInIso = numEndInIso + (norm([x(2) y(2) z(2)] - isoCube) < 1e-6);
+end
+assertEqual(numEndInIso, numOfBeams);
+close(hFig);
+
+% from stf: the field rays start in the source point
+[hFig, hAx] = helper_axes();
+matRad_plotPlan3D(hAx, pln, stf, ct);
+hLines = findobj(hAx, 'Type', 'line');
+startPoints = zeros(numel(hLines), 3);
+for i = 1:numel(hLines)
+    x = get(hLines(i), 'XData');
+    y = get(hLines(i), 'YData');
+    z = get(hLines(i), 'ZData');
+    startPoints(i, :) = [x(1) y(1) z(1)];
+end
+for i = 1:numel(stf)
+    sourceCube = stf(i).sourcePoint + matRad_world2cubeCoords(stf(i).isoCenter, ct);
+    assertTrue(any(sqrt(sum((startPoints - sourceCube).^2, 2)) < 1e-6));
+end
+close(hFig);

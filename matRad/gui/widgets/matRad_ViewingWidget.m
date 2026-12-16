@@ -1245,7 +1245,7 @@ classdef matRad_ViewingWidget < matRad_Widget
         % stf for brachytherapy, projected gantry angles otherwise
         function plotPlanOverlay(this,axesHandle,pln,ct)
             if this.isBrachyPln(pln)
-                if this.typeOfPlot == 1 && evalin('base','exist(''stf'')')
+                if this.typeOfPlot == 1 && evalin('base','exist(''stf'',''var'')')
                     matRad_plotBrachySeedsSlice(axesHandle,evalin('base','stf'),ct,this.plane,this.slice);
                 end
             elseif this.plnHasIsoCenter(pln)

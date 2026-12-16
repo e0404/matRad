@@ -365,4 +365,24 @@ for i = 1:numel(locked)
     assertEqual(get(h.handles.(locked{i}), 'Enable'), 'on');
 end
 
-%TODO: Test Buttons
+% TODO: Test Buttons
+
+function test_planWidgetIsoCenterAfterBrachyPln
+% regression: an external beam plan without isocenter loaded after a
+% brachytherapy plan must not keep the locked '-' isocenter field
+evalin('base', 'load brachy_testData.mat');
+cleanBase = onCleanup(@() evalin('base', 'clear ct cst pln stf dij resultGUI'));
+h = matRad_PlanWidget();
+cleanWidget = onCleanup(@() delete(h));
+assertEqual(get(h.handles.editIsoCenter, 'String'), '-');
+
+photons = load('photons_testData.mat', 'pln');
+pln = photons.pln;
+pln.propStf = rmfield(pln.propStf, 'isoCenter');
+assignin('base', 'pln', pln);
+h.update();
+
+assertFalse(strcmp(get(h.handles.editIsoCenter, 'String'), '-'));
+assertFalse(any(isnan(str2num(get(h.handles.editIsoCenter, 'String'))))); %#ok<ST2NM>
+assertEqual(get(h.handles.checkIsoCenter, 'Enable'), 'on');
+assertEqual(double(get(h.handles.checkIsoCenter, 'Value')), 1);

@@ -187,6 +187,8 @@ classdef matRad_3DWidget < matRad_ViewingWidget
             end
 
             if this.plotPlan %get(handles.radiobtnPlan,'Value')
+                % the 3D view is drawn in cube coordinates, the ct provides the grid
+                % to transform isocenters / seeds from world coordinates
                 matRad_plotPlan3D(axesFig3D,pln,stf,ct);
             end
 

@@ -1,22 +1,28 @@
-function matRad_plotPlan3D(axesHandle,pln,stf,ct)
-% matRad function to visualize a plan in 3D 
-% Stf is optional for plotting more detailed field contours in 
+function matRad_plotPlan3D(axesHandle, pln, stf, gridStruct)
+% matRad function to visualize a plan in 3D
+% Stf is optional for plotting more detailed field contours in
 % visualization of the impinging beams.
-% 
+%
 % call:
 %  rotMat = matRad_plotPlan3D(axesHandle,pln)
 %  rotMat = matRad_plotPlan3D(axesHandle,pln,stf)
-%  rotMat = matRad_plotPlan3D(axesHandle,pln,stf,ct)
+%  rotMat = matRad_plotPlan3D(axesHandle,pln,stf,gridStruct)
 %
 % input:
 %   axesHandle: handle to the axes the plan should be visualized in.
 %   pln:        matRad plan meta information struct
-%   stf:        optional steering information struct. if stf is passed and 
-%               not empty, the function will use the ray position  
-%               information to plot more detailed field contours than with 
+%   stf:        optional steering information struct. if stf is passed and
+%               not empty, the function will use the ray position
+%               information to plot more detailed field contours than with
 %               pln only
-%   ct:         optional ct struct. Used for brachytherapy to transform
-%               the seed positions from world to cube coordinates
+%   gridStruct: optional struct describing the grid of the 3D view with the
+%               fields x, y, z and resolution (e.g. ct or dij.ctGrid).
+%               The 3D plotting functions (matRad_plotCtSlice3D,
+%               matRad_plotVois3D, ...) draw in cube coordinates, while
+%               isocenters and seed positions are given in world
+%               coordinates. If the grid is given, the plan is
+%               transformed to cube coordinates, otherwise it is
+%               plotted in world coordinates
 %
 % output:
 %   -
@@ -27,11 +33,11 @@ function matRad_plotPlan3D(axesHandle,pln,stf,ct)
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
 % Copyright 2015-2026 the matRad development team.
-% 
-% This file is part of the matRad project. It is subject to the license 
-% terms in the LICENSE file found in the top-level directory of this 
-% distribution and at https://github.com/e0404/matRad/LICENSE.md. No part 
-% of the matRad project, including this file, may be copied, modified, 
+%
+% This file is part of the matRad project. It is subject to the license
+% terms in the LICENSE file found in the top-level directory of this
+% distribution and at https://github.com/e0404/matRad/LICENSE.md. No part
+% of the matRad project, including this file, may be copied, modified,
 % propagated, or distributed except according to the terms contained in the 
 % LICENSE file.
 %
@@ -44,13 +50,14 @@ else
     hold(axesHandle,'on');
 end
 
+if nargin < 4
+    gridStruct = [];
+end
+
 % Brachytherapy: no beams, visualize needles and seed positions
 if isfield(pln,'radiationMode') && strcmp(pln.radiationMode,'brachy')
     if nargin >= 3 && ~isempty(stf) && isfield(stf,'seedPoints')
-        if nargin < 4
-            ct = [];
-        end
-        plotBrachyNeedles3D(axesHandle,stf(1),ct);
+        matRad_plotBrachyNeedles3D(axesHandle, stf(1), gridStruct);
     end
     if ~wasHold
         hold(axesHandle,'off');
@@ -58,7 +65,7 @@ if isfield(pln,'radiationMode') && strcmp(pln.radiationMode,'brachy')
     return;
 end
 
-if nargin < 3
+if nargin < 3 || isempty(stf)
     numOfBeams = numel(pln.propStf.gantryAngles);
 else
     numOfBeams = numel(stf);
@@ -98,7 +105,7 @@ if nargin < 3 || isempty(stf)
     
     for beamIx = 1:numOfBeams
         rotMat = matRad_getRotationMatrix(pln.propStf.gantryAngles(beamIx),pln.propStf.couchAngles(beamIx));
-        beamIsoCenter = pln.propStf.isoCenter(beamIx,:);
+        beamIsoCenter = matRad_world2plotCoords(pln.propStf.isoCenter(beamIx, :), gridStruct);
         currBeamVector = rotMat*beamVector';        
         currBeamSource = beamIsoCenter - currBeamVector';
         currBeamOuterTarget = beamIsoCenter + currBeamVector';
@@ -134,8 +141,8 @@ if nargin < 3 || isempty(stf)
     end
 else %We use the steering information to visualize the field contour
     for fieldIx = 1:numel(stf)
-        beamTarget = stf(fieldIx).isoCenter;
-        beamSource = stf(fieldIx).sourcePoint + stf(fieldIx).isoCenter;
+        beamTarget = matRad_world2plotCoords(stf(fieldIx).isoCenter, gridStruct);
+        beamSource = stf(fieldIx).sourcePoint + beamTarget;
         
         rotMat = matRad_getRotationMatrix(pln.propStf.gantryAngles(fieldIx),pln.propStf.couchAngles(fieldIx));
         
@@ -208,24 +215,28 @@ end
 
 end
 
-function plotBrachyNeedles3D(axesHandle, stf, ct)
-    % plots needles (first to last seed) and seed positions of a brachy stf;
-    % with a ct, seeds are transformed from world to cube coordinates
-    seeds = [stf.seedPoints.x(:) stf.seedPoints.y(:) stf.seedPoints.z(:)];
-    if ~isempty(ct)
-        seeds = matRad_world2cubeCoords(seeds, ct);
+function coords = matRad_world2plotCoords(coords, gridStruct)
+% transforms world coordinates to the cube coordinates of the 3D view if
+% a grid is given
+if ~isempty(gridStruct)
+    coords = matRad_world2cubeCoords(coords, gridStruct);
+end
+end
+
+function matRad_plotBrachyNeedles3D(axesHandle, stf, gridStruct)
+% plots needles (first to last seed) and seed positions of a brachy stf
+seeds = matRad_world2plotCoords([stf.seedPoints.x(:) stf.seedPoints.y(:) stf.seedPoints.z(:)], gridStruct);
+numNeedles = stf.numOfNeedles;
+numSeeds   = stf.numOfSeedsPerNeedle;
+if size(seeds, 1) == numNeedles * numSeeds
+    % seed points are ordered seed-wise -> needle x seed
+    X = reshape(seeds(:, 1), numNeedles, numSeeds);
+    Y = reshape(seeds(:, 2), numNeedles, numSeeds);
+    Z = reshape(seeds(:, 3), numNeedles, numSeeds);
+    for n = 1:numNeedles
+        line('XData', X(n, [1 end]), 'YData', Y(n, [1 end]), 'ZData', Z(n, [1 end]), ...
+             'Parent', axesHandle, 'LineWidth', 1, 'Color', [0.6 0.6 0.6]);
     end
-    numNeedles = stf.numOfNeedles;
-    numSeeds   = stf.numOfSeedsPerNeedle;
-    if size(seeds, 1) == numNeedles * numSeeds
-        % seed points are ordered seed-wise -> needle x seed
-        X = reshape(seeds(:, 1), numNeedles, numSeeds);
-        Y = reshape(seeds(:, 2), numNeedles, numSeeds);
-        Z = reshape(seeds(:, 3), numNeedles, numSeeds);
-        for n = 1:numNeedles
-            line('XData', X(n, [1 end]), 'YData', Y(n, [1 end]), 'ZData', Z(n, [1 end]), ...
-                 'Parent', axesHandle, 'LineWidth', 1, 'Color', [0.6 0.6 0.6]);
-        end
-    end
-    plot3(axesHandle, seeds(:, 1), seeds(:, 2), seeds(:, 3), '.', 'MarkerSize', 10, 'Color', [1 0.84 0]);
+end
+plot3(axesHandle, seeds(:, 1), seeds(:, 2), seeds(:, 3), '.', 'MarkerSize', 10, 'Color', [1 0.84 0]);
 end

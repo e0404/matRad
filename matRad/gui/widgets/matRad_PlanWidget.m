@@ -1103,6 +1103,12 @@ classdef matRad_PlanWidget < matRad_Widget
             set(handles.editCouchAngle, 'String', num2str(stfGen.couchAngles));
 
             if ~isfield(pln, 'propStf') || ~isfield(pln.propStf, 'isoCenter')
+                % a brachytherapy plan shown before leaves the isocenter field
+                % locked: fall back to the automatic isocenter
+                if strcmp(get(handles.editIsoCenter, 'String'), '-')
+                    set(handles.editIsoCenter, 'String', '0 0 0', 'Enable', 'off');
+                    set(handles.checkIsoCenter, 'Enable', 'on', 'Value', 1);
+                end
                 return
             end
 
