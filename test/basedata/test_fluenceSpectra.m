@@ -14,9 +14,10 @@ spectrum = matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'minEnergy', 0
 function parameters = helper_primusParameters()
 % all photons of a Siemens PRIMUS 6 MV beam in a 20 x 20 cm^2 field (the
 % spectrum of photons_Generic.mat), Ali-Rogers spectrum on the central axis
-% with aluminium softening off axis
-softening = struct('type', 'filter', 'material', 'aluminium', 'radius', 0:10:110, ...
-                   'massThickness', [0 0 -0.111 -1.211 -2.110 -3.231 -4.273 -5.112 -6.140 -7.172 -8.391 -9.542]);
+% with aluminium softening off axis (fitted to 110 mm, extrapolated beyond)
+softening = struct('type', 'filter', 'material', 'aluminium', 'radius', [0:10:110 150:50:350], ...
+                   'massThickness', [0 0 -0.111 -1.211 -2.110 -3.231 -4.273 -5.112 -6.140 -7.172 -8.391 -9.542 ...
+                                     -11.021 -12.863 -14.704 -16.549 -18.401]);
 parameters = struct('electronEnergy', 6.2476, 'c1', 0.9058, 'c2', 5.2310, 'c3', -0.8932, 'c4', 0.0092, ...
                     'offAxisSoftening', softening);
 
@@ -421,7 +422,8 @@ theta = atand(75 / 1000);
 t = 0.5 * (-5.112 - 6.140);
 assertElementsAlmostEqual(spectrum.filterThickness(theta), t, 'relative', 1e-12);
 assertEqual(spectrum.filterThickness(0), 0);
-assertEqual(spectrum.filterThickness(atand(300 / 1000)), -9.542);
+assertElementsAlmostEqual(spectrum.filterThickness(atand(300 / 1000)), -16.549, 'relative', 1e-12);
+assertEqual(spectrum.filterThickness(atand(400 / 1000)), -18.401);
 softened = rmfield(parameters, 'offAxisSoftening');
 softened.c2 = sqrt(parameters.c2^2 + t);
 expected = matRad_PhotonSpectrumAliRogers(softened);
@@ -605,6 +607,13 @@ assertEqual(refit.getBinnedSpectrum(0, fineEdges).fluence, centralAxis.getBinned
 copy = matRad_FluenceSpectrum.create(struct(given));
 assertEqual(copy.represents, 'referenceAverage');
 assertEqual(copy.getBinnedSpectrum(5, edges), given.getBinnedSpectrum(5, edges));
+% the derived central axis keeps the metadata of the given spectrum
+given.component = 'primary';
+given.fieldSize = 100;
+offAxis = given.getBinnedSpectrum(5, edges);
+weighted = given.getReferenceSpectrum(edges, profile);
+assertEqual({offAxis.component, offAxis.fieldSize}, {'primary', 100});
+assertEqual({weighted.component, weighted.fieldSize}, {'primary', 100});
 
 function test_referenceAverageNeedsFilterModel
 fippel = helper_fippel();
