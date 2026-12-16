@@ -543,6 +543,17 @@ assertTrue(fippel.meanEnergy('reference') > fippel.meanEnergy(atand(56.42 / 1000
 offAxisTable = matRad_PhotonSpectrumAliRogers(struct('electronEnergy', 6, 'c1', [1.2 2], 'c2', 5, 'c3', -1.2, 'offAxisAngles', [0 10]));
 assertTrue(offAxisTable.meanEnergy('reference') > offAxisTable.meanEnergy(0));
 
+function test_referenceSpectrumHvlShiftedSupport
+% the hvl softening shifts a spectrum that starts above 0 MeV below its
+% native range: each ring is normalized over its whole shifted spectrum, so
+% the reference does not depend on the requested range
+fippel = matRad_PhotonSpectrumFippel(struct('l', 0.3, 'b', 0.6, 'minEnergy', 0.5, 'maxEnergy', 6));
+narrow = fippel.getReferenceSpectrum(linspace(0.5, 6, 56));
+wide = fippel.getReferenceSpectrum(linspace(0, 6, 61));
+shared = wide.fluence(6:end);
+assertElementsAlmostEqual(narrow.fluence, shared / sum(shared), 'relative', 1e-10);
+assertTrue(sum(wide.fluence(1:5)) > 0);
+
 function test_writeEgsnrcReferenceSpectrum
 spectrum = matRad_PhotonSpectrumAliRogers(helper_primusParameters());
 fileName = fullfile(helper_temporaryFolder('matRad_test_spectra'), 'primus.spectrum');

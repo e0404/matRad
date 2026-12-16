@@ -308,12 +308,17 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                 matRad_cfg.dispError('The fluence profile must return finite non-negative values, not all zero.');
             end
             % each ring is normalized over its full energy range, so that
-            % cropping the requested bins does not change the ring weights
+            % cropping the requested bins does not change the ring weights;
+            % the 'hvl' model scales the native range of the spectrum
             defaultEdges = this.defaultEnergyEdges();
-            fullRange = [min(defaultEdges(1), energyEdges(1)) max(defaultEdges(end), energyEdges(end))];
             angles = atand(radii / this.referenceDistance);
+            scale = ones(size(angles));
+            if strcmp(this.offAxisSoftening.type, 'hvl')
+                scale = this.softeningFactor(angles);
+            end
             fluence = zeros(1, numel(energyEdges) - 1);
             for k = find(weights > 0)
+                fullRange = [min(scale(k) * defaultEdges(1), energyEdges(1)) max(scale(k) * defaultEdges(end), energyEdges(end))];
                 ringTotal = sum(this.binFluence(fullRange, angles(k)));
                 if ringTotal > 0
                     fluence = fluence + weights(k) / ringTotal * max(double(this.binFluence(energyEdges, angles(k))), 0);
