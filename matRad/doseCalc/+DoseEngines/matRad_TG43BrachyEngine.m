@@ -1,33 +1,33 @@
 classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
-% Engine for dose calculation based on the revised AAPM protocol for
-% brachytherapy Dose Calculations
-%
-%
-% for more informations see superclass
-% DoseEngines.matRad_DoseEngineBase
-%
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-%
-% Copyright 2024-2026 the matRad development team.
-%
-% This file is part of the matRad project. It is subject to the license
-% terms in the LICENSE file found in the top-level directory of this
-% distribution and at https://github.com/e0404/matRad/LICENSE.md. No part
-% of the matRad project, including this file, may be copied, modified,
-% propagated, or distributed except according to the terms contained in the
-% LICENSE file.
-%
-% %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    % Engine for dose calculation based on the revised AAPM protocol for
+    % brachytherapy Dose Calculations
+    %
+    %
+    % for more information see superclass
+    % DoseEngines.matRad_DoseEngineBase
+    %
+    % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %
+    % Copyright 2024-2026 the matRad development team.
+    %
+    % This file is part of the matRad project. It is subject to the license
+    % terms in the LICENSE file found in the top-level directory of this
+    % distribution and at https://github.com/e0404/matRad/LICENSE.md. No part
+    % of the matRad project, including this file, may be copied, modified,
+    % propagated, or distributed except according to the terms contained in the
+    % LICENSE file.
+    %
+    % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
     properties (Constant)
-        possibleRadiationModes = {'brachy'};
-        name = 'TG43';
-        shortName = 'TG43';
+        possibleRadiationModes = {'brachy'}
+        name = 'TG43'
+        shortName = 'TG43'
     end
 
     properties
-        DistanceCutoff;
-        TG43approximation;
+        DistanceCutoff
+        TG43approximation
     end
 
     methods
@@ -47,17 +47,18 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             this.DistanceCutoff = 130;
             this.TG43approximation = '2D';
         end
+
     end
 
     methods (Access = protected)
 
-        function dij = initDoseCalc(this,ct,cst,stf)
+        function dij = initDoseCalc(this, ct, cst, stf)
 
             for i = 1:numel(stf)
                 stf(i).numOfRays = stf(i).numOfNeedles;
             end
 
-            dij = initDoseCalc@DoseEngines.matRad_DoseEngineBase(this,ct,cst,stf);
+            dij = initDoseCalc@DoseEngines.matRad_DoseEngineBase(this, ct, cst, stf);
 
             % dij meta information for brachy plan
             dij.numOfScenarios      = 1;
@@ -65,18 +66,18 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             dij.beamNum             = 1;
             dij.numOfNeedles        = stf.numOfNeedles;
             dij.numOfSeedsPerNeedle = stf.numOfSeedsPerNeedle;
-            dij.totalNumOfSeeds     = dij.numOfNeedles*dij.numOfSeedsPerNeedle;
+            dij.totalNumOfSeeds     = dij.numOfNeedles * dij.numOfSeedsPerNeedle;
             dij.totalNumOfBixels    = dij.totalNumOfSeeds;
         end
 
-        function dij = calcDose(this,ct,cst,stf)
+        function dij = calcDose(this, ct, cst, stf)
             % Initialize dij
             dij = this.initDoseCalc(ct, cst, stf);
 
             matRad_cfg = MatRad_Config.instance();
 
-            if ~any(strcmp(this.TG43approximation,{'1D','2D'}))
-                matRad_cfg.dispError('TG43 Approximation ''%s'' not known!',this.TG43approximation);
+            if ~any(strcmp(this.TG43approximation, {'1D', '2D'}))
+                matRad_cfg.dispError('TG43 Approximation ''%s'' not known!', this.TG43approximation);
             end
 
             % dose grid axes; dose points are ordered as in meshgrid(x,y,z),
@@ -94,7 +95,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
             cutoff = single(this.DistanceCutoff);
 
-            matRad_cfg.dispInfo('\t computing dose-rate for TG43-%s within %g mm of each seed... ',this.TG43approximation,this.DistanceCutoff);
+            matRad_cfg.dispInfo('\t computing dose-rate for TG43-%s within %g mm of each seed... ', this.TG43approximation, this.DistanceCutoff);
             startTime = tic;
 
             % Only dose points inside a structure and within the distance
@@ -102,7 +103,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % per seed. This avoids
             % building the full (dose points x seeds) distance and dose
             % rate matrices.
-            doseCols = cell(1,numOfSeeds);
+            doseCols = cell(1, numOfSeeds);
             for s = 1:numOfSeeds
                 % bounding box of the cutoff sphere on the dose grid
                 ix = find(abs(gx - seedX(s)) <= cutoff);
@@ -110,11 +111,11 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
                 iz = find(abs(gz - seedZ(s)) <= cutoff);
 
                 if isempty(ix) || isempty(iy) || isempty(iz)
-                    doseCols{s} = sparse(numOfDosePoints,1);
-                    continue;
+                    doseCols{s} = sparse(numOfDosePoints, 1);
+                    continue
                 end
 
-                [IY,IX,IZ] = ndgrid(iy,ix,iz);
+                [IY, IX, IZ] = ndgrid(iy, ix, iz);
 
                 % distance vectors from seed to dose point
                 dist.x = gx(IX(:)) - seedX(s);
@@ -124,7 +125,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
                 % keep dose points within the cutoff that belong to a
                 % structure (VdoseGridMask, set up in initDoseCalc)
-                linIx = IY(:) + (IX(:)-1)*gridDim(1) + (IZ(:)-1)*gridDim(1)*gridDim(2);
+                linIx = IY(:) + (IX(:) - 1) * gridDim(1) + (IZ(:) - 1) * gridDim(1) * gridDim(2);
                 inside = dist.dist <= cutoff & this.VdoseGridMask(linIx);
                 dist.x = dist.x(inside);
                 dist.y = dist.y(inside);
@@ -134,31 +135,32 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
                 switch this.TG43approximation
                     case '1D'
-                        doseRate = this.getDoseRate1D_poly(this.machine,dist.dist);
+                        doseRate = this.getDoseRate1D_poly(this.machine, dist.dist);
                     case '2D'
-                        theta = this.getThetaMatrix(stf.templateNormal,dist);
-                        doseRate = this.getDoseRate2D_poly(this.machine,dist.dist,theta);
+                        theta = this.getThetaMatrix(stf.templateNormal, dist);
+                        doseRate = this.getDoseRate2D_poly(this.machine, dist.dist, theta);
                 end
 
-                doseCols{s} = sparse(double(linIx),1,double(doseRate),numOfDosePoints,1);
+                doseCols{s} = sparse(double(linIx), 1, double(doseRate), numOfDosePoints, 1);
 
-                this.progressUpdate(s,numOfSeeds);
+                this.progressUpdate(s, numOfSeeds);
             end
 
             dij.physicalDose = {[doseCols{:}]};
             clear doseCols;
 
-            matRad_cfg.dispInfo('done in %f s!\n',toc(startTime));
+            matRad_cfg.dispInfo('done in %f s!\n', toc(startTime));
 
             % update waitbar, delete waitbar
-            matRad_cfg.dispInfo('Brachytherapy dose calculation finished in %f s!\n',toc(startTime));
-            this.progressUpdate(1,1);
+            matRad_cfg.dispInfo('Brachytherapy dose calculation finished in %f s!\n', toc(startTime));
+            this.progressUpdate(1, 1);
         end
+
     end
 
-    methods ( Access = public )
+    methods (Access = public)
 
-        function resultGUI = calcDoseForward(this,ct,cst,stf,w)
+        function resultGUI = calcDoseForward(this, ct, cst, stf, w)
             % Forward dose calculation for brachytherapy. The TG43 engine
             % always computes the (small) seed influence matrix, the dose
             % is then obtained by weighting it with the dwell times / seed
@@ -174,9 +176,9 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
                 matRad_cfg.dispError('weighting does not match steering information');
             end
 
-            dij = this.calcDoseInfluence(ct,cst,stf);
+            dij = this.calcDoseInfluence(ct, cst, stf);
 
-            resultGUI   = matRad_calcCubes(w(:),dij,1);
+            resultGUI   = matRad_calcCubes(w(:), dij, 1);
             resultGUI.w = w(:);
             resultGUI   = orderfields(resultGUI);
         end
@@ -185,7 +187,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             dij = this.calcDose(ct, cst, stf);
         end
 
-        function DoseRate = getDoseRate1D_poly(this,machine,r_mm)
+        function DoseRate = getDoseRate1D_poly(this, machine, r_mm)
             % Calculation of radial dose Rate, interpolating using polynomes
             %   1D dose rate formalism from Rivard et al. (2004): AAPM TG-43 update,
             %   page 639, Eq. 11:
@@ -209,29 +211,29 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             matRad_cfg = MatRad_Config.instance();
 
             % validate/ complete input arguments
-            if ~isfield(machine.data,'AnisotropyFactorRadialDistance')
-                matRad_cfg.dispError('machine is missing field "AnisotropyFactorRadialDistance"...you might be trying to apply the TG43 1D formalism for basedata measured for 2D formalism')
+            if ~isfield(machine.data, 'AnisotropyFactorRadialDistance')
+                matRad_cfg.dispError('machine is missing field "AnisotropyFactorRadialDistance"...you might be trying to apply the TG43 1D formalism for basedata measured for 2D formalism');
             end
-            if ~isfield(machine.data,'AnisotropyFactorValue')
-                matRad_cfg.dispError('machine is missing field "AnisotropyFactorValue"')
+            if ~isfield(machine.data, 'AnisotropyFactorValue')
+                matRad_cfg.dispError('machine is missing field "AnisotropyFactorValue"');
             end
-            if ~isfield(machine.data,'lambda')
-                matRad_cfg.dispError...
-                    ('machine is missing field "lambda" (dose constant in water)')
+            if ~isfield(machine.data, 'lambda')
+                matRad_cfg.dispError ...
+                    ('machine is missing field "lambda" (dose constant in water)');
             end
             if  machine.data.lambda < 0
-                matRad_cfg.dispError('negative doseRate')
+                matRad_cfg.dispError('negative doseRate');
             end
             if min(r_mm(:)) < 0
-                matRad_cfg.dispError('r contatins negative distances')
+                matRad_cfg.dispError('r contains negative distances');
             end
-            if ~isfield(machine.data,'SourceStrengthImplanted')
+            if ~isfield(machine.data, 'SourceStrengthImplanted')
                 machine.data.SourceStrengthImplanted = 1;
             end
 
             % arguments used during function
             % r: radius (within this function all radii are given in cm)
-            r = 0.1*r_mm;
+            r = 0.1 * r_mm;
 
             % Sk: Air-kerma strength in  U...[1 U = 1 muGy*m^2/h) = 1 cGy*cm^2/h]
             Sk = machine.data.SourceStrengthImplanted;
@@ -260,16 +262,16 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
 
             % 1D formalism
             % according to Rivard et al.: AAPM TG-43 update Eq. (11)
-            gL = this.radialDoseFunction(r,gLTab);
-            GL = this.geometryFunction(r,theta0,L);
-            GL0 = this.geometryFunction(r0,theta0,L);
-            PhiAn = this.anisotropyFactor1D(r,PhiAnTab, L);
+            gL = this.radialDoseFunction(r, gLTab);
+            GL = this.geometryFunction(r, theta0, L);
+            GL0 = this.geometryFunction(r0, theta0, L);
+            PhiAn = this.anisotropyFactor1D(r, PhiAnTab, L);
 
-            DoseRate = Sk * lambda * GL./GL0 .* gL .* PhiAn;
+            DoseRate = Sk * lambda * GL ./ GL0 .* gL .* PhiAn;
 
         end
 
-        function DoseRate = getDoseRate2D_poly(this,machine,r_mm,theta)
+        function DoseRate = getDoseRate2D_poly(this, machine, r_mm, theta)
             % Calculation of radial dose Rate, interpolating using polynomes
             %   2D dose rate formalism from Rivard et al. (2004): AAPM TG-43 update,
             %   page 637, eq. 1
@@ -294,43 +296,43 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             matRad_cfg = MatRad_Config.instance();
 
             % validate/ complete input arguments
-            if ~isfield(machine.data,'AnisotropyRadialDistances')
-                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"...you might be trying to apply the TG43 2D formalism for basedata measured for 1D formalism')
+            if ~isfield(machine.data, 'AnisotropyRadialDistances')
+                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"...you might be trying to apply the TG43 2D formalism for basedata measured for 1D formalism');
             end
-            if ~isfield(machine.data,'AnisotropyPolarAngles')
-                matRad_cfg.dispError('machine is missing field "AnisotropyPolarAngles"')
+            if ~isfield(machine.data, 'AnisotropyPolarAngles')
+                matRad_cfg.dispError('machine is missing field "AnisotropyPolarAngles"');
             end
-            if ~isfield(machine.data,'AnisotropyFunctionValue')
-                matRad_cfg.dispError('machine is missing field "AnisotropyFunctionValue"')
+            if ~isfield(machine.data, 'AnisotropyFunctionValue')
+                matRad_cfg.dispError('machine is missing field "AnisotropyFunctionValue"');
             end
-            if ~isfield(machine.data,'lambda')
-                matRad_cfg.dispError('machine is missing field "lambda" (dose constant in water)')
+            if ~isfield(machine.data, 'lambda')
+                matRad_cfg.dispError('machine is missing field "lambda" (dose constant in water)');
             end
             if  machine.data.lambda < 0
-                matRad_cfg.dispError('negative doseRate')
+                matRad_cfg.dispError('negative doseRate');
             end
-            if ~isfield(machine.data,'AnisotropyRadialDistances')
-                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"')
+            if ~isfield(machine.data, 'AnisotropyRadialDistances')
+                matRad_cfg.dispError('machine is missing field "AnisotropyRadialDistances"');
             end
-            if ~isfield(machine.data,'AnisotropyPolarAngles')
-                matRad_cfg.dispError('machine is missing field "AnisotropyPolarAngles"')
+            if ~isfield(machine.data, 'AnisotropyPolarAngles')
+                matRad_cfg.dispError('machine is missing field "AnisotropyPolarAngles"');
             end
-            if ~isfield(machine.data,'AnisotropyFunctionValue')
-                matRad_cfg.dispError('machine is missing field "AnisotropyFunctionValue"')
+            if ~isfield(machine.data, 'AnisotropyFunctionValue')
+                matRad_cfg.dispError('machine is missing field "AnisotropyFunctionValue"');
             end
             if min(r_mm(:)) < 0
-                matRad_cfg.dispError('r contatins negative distances')
+                matRad_cfg.dispError('r contains negative distances');
             end
-            if ~isfield(machine.data,'ActiveSourceLength')
-                matRad_cfg.dispError('machine is missing field "ActiveSourceLength", defining the source length')
+            if ~isfield(machine.data, 'ActiveSourceLength')
+                matRad_cfg.dispError('machine is missing field "ActiveSourceLength", defining the source length');
             end
-            if ~isfield(machine.data,'SourceStrengthImplanted')
+            if ~isfield(machine.data, 'SourceStrengthImplanted')
                 machine.data.SourceStrengthImplanted = 1;
             end
 
             % arguments used during function
             % r: radius (within this function all radii are given in cm)
-            r = 0.1*r_mm;
+            r = 0.1 * r_mm;
 
             % Sk: Air-kerma strength in U...[1 U = 1 muGy*m^2/h) = 1 cGy*cm^2/h]
             Sk = machine.data.SourceStrengthImplanted;
@@ -356,25 +358,25 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % \\ cell entry 1: radii; entry 2: angles; entry 3: values
             % radii in cm, angles in degree, values unitless
             FTab{1} = machine.data.AnisotropyRadialDistances;
-            FTab{2} =machine.data.AnisotropyPolarAngles;
-            FTab{3} = reshape(machine.data.AnisotropyFunctionValue, [numel(FTab{2}),numel(FTab{1})]);
+            FTab{2} = machine.data.AnisotropyPolarAngles;
+            FTab{3} = reshape(machine.data.AnisotropyFunctionValue, [numel(FTab{2}), numel(FTab{1})]);
 
             % 2D formalism
             % according to Rivard et al.: AAPM TG-43 update p. 637 eq. (1)
             % call interpolate functions and calculate formalism
-            gL = this.radialDoseFunction(r,gLTab);
-            GL = this.geometryFunction(r,theta,L);
-            GL0 = this.geometryFunction(r0,theta0,L);
-            if isfield(machine.data,'AnisotropyPolynomial')
-                F = machine.data.AnisotropyPolynomial(r,theta);
+            gL = this.radialDoseFunction(r, gLTab);
+            GL = this.geometryFunction(r, theta, L);
+            GL0 = this.geometryFunction(r0, theta0, L);
+            if isfield(machine.data, 'AnisotropyPolynomial')
+                F = machine.data.AnisotropyPolynomial(r, theta);
             else
-                F = DoseEngines.matRad_TG43BrachyEngine.anisotropyFunction2DInterp(r,theta,FTab);   % uses the Interp2 function for estimation of Anisotropy function ( Gamma(1mm,1%) pass rate 99.5%)
+                F = DoseEngines.matRad_TG43BrachyEngine.anisotropyFunction2DInterp(r, theta, FTab);   % uses the Interp2 function for estimation of Anisotropy function ( Gamma(1mm,1%) pass rate 99.5%)
                 %    F = matRad_TG43BrachyEngine.anisotropyFunction2D(r,theta,FTab);   % uses the 5th order polynomial for estimation of Anisotropy function
             end
-            DoseRate = Sk * lambda * GL./GL0.*gL.*F;
+            DoseRate = Sk * lambda * GL ./ GL0 .* gL .* F;
         end
 
-        function [ThetaMatrix,ThetaVector] = getThetaMatrix(this,templateNormal,DistanceMatrix)
+        function [ThetaMatrix, ThetaVector] = getThetaMatrix(this, templateNormal, DistanceMatrix)
             % getThetaMatrix gets (seed x dosepoint) matrix of relative polar angles
             %
             % call:
@@ -401,13 +403,14 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   The shape of the Theta matrix will be consistent with the shape of
             %   input fields.
 
-            DistanceMatrix.dist(DistanceMatrix.dist == 0) = 1; %Avoid deviding by zero
+            DistanceMatrix.dist(DistanceMatrix.dist == 0) = 1; % Avoid dividing by zero
 
-            ThetaMatrix = acosd((templateNormal(1)*DistanceMatrix.x + templateNormal(2)*DistanceMatrix.y + templateNormal(3)*DistanceMatrix.z)./DistanceMatrix.dist);
+            ThetaMatrix = acosd((templateNormal(1) * DistanceMatrix.x + templateNormal(2) * DistanceMatrix.y + templateNormal(3) * DistanceMatrix.z) ./ DistanceMatrix.dist);
             if nargout == 2
-                ThetaVector = reshape(ThetaMatrix,[],1);
+                ThetaVector = reshape(ThetaMatrix, [], 1);
             end
         end
+
     end
 
     methods (Static)
@@ -449,7 +452,7 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             end
         end
 
-        function PhiAn = anisotropyFactor1D(r,PhiAnTab, L)
+        function PhiAn = anisotropyFactor1D(r, PhiAnTab, L)
             %   anisotropy function interpolates tabulated data
             %   using fifth order polynomial and approximates small and large distances
             %   according to Rivard et al.2007: Supplement to the 2004 update of the
@@ -467,19 +470,18 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %               PhiAnTab{2} = AnisotropyFactorValue
             %
             % output:
-            %   PhiAn:      array of the same shape as r and thet containing the
+            %   PhiAn:      array of the same shape as r and theta containing the
             %               interpolated and extrapolated values
             rmin = PhiAnTab{1}(1);
             rmax = PhiAnTab{1}(end);
-            p = polyfit(PhiAnTab{1},PhiAnTab{2},5);
+            p = polyfit(PhiAnTab{1}, PhiAnTab{2}, 5);
             PhiAn = zeros(size(r));
-            PhiAn(r>=rmin & r<=rmax) = polyval(p,r(r>=rmin & r<=rmax));
-            PhiAn(r>rmax) = PhiAnTab{2}(end);
-            PhiAn(r<rmin) = PhiAnTab{2}(1).*(atan(L./2./r(r<rmin))./(L.*r(r<rmin)))./(atan(L./2./rmin)./(L.*rmin));
+            PhiAn(r >= rmin & r <= rmax) = polyval(p, r(r >= rmin & r <= rmax));
+            PhiAn(r > rmax) = PhiAnTab{2}(end);
+            PhiAn(r < rmin) = PhiAnTab{2}(1) .* (atan(L ./ 2 ./ r(r < rmin)) ./ (L .* r(r < rmin))) ./ (atan(L ./ 2 ./ rmin) ./ (L .* rmin));
         end
 
-
-        function F = anisotropyFunction2D(r,thet,FTab)
+        function F = anisotropyFunction2D(r, theta, FTab)
             %  anisotropy function interpolates tabulated
             %   data using fifth order polynomial and approximates small and large
             %   distances according to Rivard et al.: AAPM TG-43 update Eq. (C1).
@@ -488,11 +490,11 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   This function requires the multiPolyRegress code : https://de.mathworks.com/matlabcentral/fileexchange/34918-multivariate-polynomial-regression
             %
             % call:
-            %   F = matRad_TG43BrachyEngine.anisotropyFunction2D(r,thet,FTab)
+            %   F = matRad_TG43BrachyEngine.anisotropyFunction2D(r,theta,FTab)
             %
             % input:
             %   r:      array of radial distances in cm
-            %   thet:   array of azimuthal angles in °
+            %   theta:   array of azimuthal angles in degrees
             %   FTab:   tabulated consensus data of F according to the
             %           following cell structure:
             %           FTab{1} = AnisotropyRadialDistances
@@ -500,75 +502,74 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %           FTab{3} = AnisotropyFunctionValue
             %
             % output:
-            %   F:      array of the same shape as r and thet containing the
+            %   F:      array of the same shape as r and theta containing the
             %           interpolated and extrapolated values
 
             % prepare data for multivariate polynomial fit:
-            [DataRGrid,DataThetGrid] = meshgrid(FTab{1},FTab{2});
-            Data(:,1) = reshape(DataRGrid,[],1);
-            Data(:,2) = reshape(DataThetGrid,[],1);
-            Value     = reshape(FTab{3},[],1);
-            p = MultiPolyRegress(Data,Value,5);
+            [DataRGrid, DataThetGrid] = meshgrid(FTab{1}, FTab{2});
+            Data(:, 1) = reshape(DataRGrid, [], 1);
+            Data(:, 2) = reshape(DataThetGrid, [], 1);
+            Value     = reshape(FTab{3}, [], 1);
+            p = MultiPolyRegress(Data, Value, 5);
 
             % evaluate for input values
-            F = p.PolynomialExpression(r,thet);
+            F = p.PolynomialExpression(r, theta);
 
             % extrapolate for large and small values of r by taking the
             % interpolation of the maximal tabulated value at this angle
-            % theta should be tabulated from 0° to 180°
+            % theta should be tabulated from 0 to 180 degrees
             rmin = FTab{1}(1);
             rmax = FTab{1}(end);
 
             IndLarge = r > rmax;
             IndSmall = r < rmin;
-            F(IndLarge) = p.PolynomialExpression(rmax,thet(IndLarge));
-            F(IndSmall) = p.PolynomialExpression(rmin,thet(IndSmall));
+            F(IndLarge) = p.PolynomialExpression(rmax, theta(IndLarge));
+            F(IndSmall) = p.PolynomialExpression(rmin, theta(IndSmall));
         end
 
-
-        function GL = geometryFunction(r,thet,L)
+        function GL = geometryFunction(r, theta, L)
             %  calculates 2D geometry function
             %   according to Rivard et al.: AAPM TG-43, p 638 update Eq. (4)
             %   Normally called within matRad_TG43BrachyEngine.getDoseRate(...)
             %
             % call:
-            %   GL = matRad_TG43BrachyEngine.geometryFunction(r,thet,L)
+            %   GL = matRad_TG43BrachyEngine.geometryFunction(r,theta,L)
             %
             % input:
             %   r:              array of radial distances in cm!
-            %   thet:           array of azimual angles in °
+            %   theta:           array of azimuthal angles in degrees
             %   Length:         length of radiation source in cm
             %
             % output:
             %   GL(r,theta):    geometry function output
 
             % calculate solution
-            if thet == 90
-                beta = 2*atan(L./2./r);
-                GL = beta./(L.*r);
+            if theta == 90
+                beta = 2 * atan(L ./ 2 ./ r);
+                GL = beta ./ (L .* r);
             else
-                GL = DoseEngines.matRad_TG43BrachyEngine.calcBeta(r,thet,L)./(L.*r.*sind(thet));
-                GL(thet==0) = 1./(r(thet==0).^2-L^2/4);
-                GL(thet==180) = 1./(r(thet==180).^2-L^2/4);
-                GL(GL<0) = 0;
+                GL = DoseEngines.matRad_TG43BrachyEngine.calcBeta(r, theta, L) ./ (L .* r .* sind(theta));
+                GL(theta == 0) = 1 ./ (r(theta == 0).^2 - L^2 / 4);
+                GL(theta == 180) = 1 ./ (r(theta == 180).^2 - L^2 / 4);
+                GL(GL < 0) = 0;
             end
         end
 
-        function beta = calcBeta(r, theta,L)
+        function beta = calcBeta(r, theta, L)
             % calculate beta (see Rivard et al.: AAPM TG-43, p 637, Fig 1)
             % calculates beta from r[cm], theta [deg] and L[cm]
             % array inputs are allowed for theta
 
-            r1 = sqrt(r.^2 + (L/2)^2 - r.*L.*cosd(180 - theta)); % cos theorem
-            r2 = sqrt(r.^2 + (L/2)^2 - r.*L.*cosd(theta)); % cos theorem
+            r1 = sqrt(r.^2 + (L / 2)^2 - r .* L .* cosd(180 - theta)); % cos theorem
+            r2 = sqrt(r.^2 + (L / 2)^2 - r .* L .* cosd(theta)); % cos theorem
 
-            beta1 = asin(sind(180-theta).*L/2./r1); % sine theorem
-            beta2 = asin(sind(theta).*L/2./r2); % sine theorem
+            beta1 = asin(sind(180 - theta) .* L / 2 ./ r1); % sine theorem
+            beta2 = asin(sind(theta) .* L / 2 ./ r2); % sine theorem
 
             beta = beta1 + beta2;
         end
 
-        function gL = radialDoseFunction(r,gLTab)
+        function gL = radialDoseFunction(r, gLTab)
             %   interpolates tabulated data using
             %   fifth order polynomial and approximates small and large distances
             %   according to Rivard et al.: AAPM TG-43 update, p.669, Eq. (C1).
@@ -589,29 +590,29 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %           and extrapolated values
             rmin = gLTab{1}(1);
             rmax = gLTab{1}(end);
-            polyCoefficients = polyfit(gLTab{1},gLTab{2},5);
+            polyCoefficients = polyfit(gLTab{1}, gLTab{2}, 5);
             gL = zeros(size(r));
-            gL(r>=rmin & r<=rmax) = polyval(polyCoefficients,r(r>=rmin & r<=rmax));
-            gL(r<rmin) = gLTab{2}(1);
-            gL(r>rmax) = gLTab{2}(end) + ...
-                (gLTab{2}(end)-gLTab{2}(end-1)) / (gLTab{1}(end)-...
-                gLTab{1}(end-1)).*(r(r>rmax)-gLTab{1}(end));
+            gL(r >= rmin & r <= rmax) = polyval(polyCoefficients, r(r >= rmin & r <= rmax));
+            gL(r < rmin) = gLTab{2}(1);
+            gL(r > rmax) = gLTab{2}(end) + ...
+                (gLTab{2}(end) - gLTab{2}(end - 1)) / (gLTab{1}(end) - ...
+                                                       gLTab{1}(end - 1)) .* (r(r > rmax) - gLTab{1}(end));
             % the linear extrapolation beyond the tabulated range may become
             % negative for steeply falling radial dose functions (e.g. I-125)
-            gL = max(gL,0);
+            gL = max(gL, 0);
         end
 
-        function F = anisotropyFunction2DInterp(r,thet,FTab)
+        function F = anisotropyFunction2DInterp(r, theta, FTab)
             %   anisotropy function interpolates tabulated
             %   data using interp2 ( interp technique TBD)
             %   Normally called within matRad_TG43BrachyEngine.TG43BrachyEngine.getDoseRate(...)
             %
             % call:
-            %   F = matRad_TG43BrachyEngine.TG43BrachyEngine.anisotropyFunction2D(r,thet,FTab)
+            %   F = matRad_TG43BrachyEngine.TG43BrachyEngine.anisotropyFunction2D(r,theta,FTab)
             %
             % input:
             %   r:      array of radial distances in cm
-            %   thet:   array of azimuthal angles in ??
+            %   theta:   array of azimuthal angles in degrees
             %   FTab:   tabulated consensus data of F according to the
             %           following cell structure:
             %           FTab{1} = AnisotropyRadialDistances
@@ -619,26 +620,24 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %           FTab{3} = AnisotropyFunctionValue
             %
             % output:
-            %   F:      array of the same shape as r and thet containing the
+            %   F:      array of the same shape as r and theta containing the
             %           interpolated and extrapolated values
-            [DataRGrid,DataThetGrid] = meshgrid(FTab{1},FTab{2});
+            [DataRGrid, DataThetGrid] = meshgrid(FTab{1}, FTab{2});
 
-
-            F = interp2(DataRGrid,DataThetGrid,FTab{3}, r, thet, 'linear',1.0);
+            F = interp2(DataRGrid, DataThetGrid, FTab{3}, r, theta, 'linear', 1.0);
             % extrapolate for large and small values of r by taking the
             % interpolation of the maximal tabulated value at this angle
-            % theta should be tabulated from 0?? to 180??
-
+            % theta should be tabulated from 0 to 180 degrees
 
             % rmin = FTab{1}(1);
             % rmax = FTab{1}(end);
-            % 
+            %
             % IndLarge = r > rmax;
             % IndSmall = r < rmin;
             % rmaxGrid = rmax*ones(sum(IndLarge(:)),1);
             % rminGrid = rmin*ones(sum(IndSmall(:)),1);
-            % F(IndLarge) = interp2(DataRGrid,DataThetGrid,FTab{3},rmaxGrid,double(thet(IndLarge)));
-            % F(IndSmall) = interp2(DataRGrid,DataThetGrid,FTab{3},rminGrid,double(thet(IndSmall)));
+            % F(IndLarge) = interp2(DataRGrid,DataThetGrid,FTab{3},rmaxGrid,double(theta(IndLarge)));
+            % F(IndSmall) = interp2(DataRGrid,DataThetGrid,FTab{3},rminGrid,double(theta(IndSmall)));
         end
 
     end
