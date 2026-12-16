@@ -60,7 +60,7 @@ In this section, the plan parameters are adjusted before calculating the dose-in
     * - Couch angle
       - Here the set of desired couch angles (in degree) can be specified. For the separation of the values you can either use ',' or a space ' '. Make sure that you always have the same amount of couch and gantry angles.
     * - Radiation mode
-      - You can choose between photons, protons and carbon ions.
+      - Selects the radiation modality (photons, protons, helium, carbon and oxygen ions, VHEE or brachytherapy). Options that the selected modality does not support are disabled.
     * - Machine
       - Actual machine name as string to identify the base data set during runtime.
     * - IsoCenter
@@ -75,6 +75,8 @@ In this section, the plan parameters are adjusted before calculating the dose-in
       - Check this if you want to run an additional direct aperture optimization.
 
 .. image:: /images/GUI-Guide_planParametersGUIScreenshot.png
+
+For brachytherapy (radiation mode ``brachy``) there are no beams. The geometry fields are reused for the needle geometry: *bixel width* becomes the *template grid* (distance between neighbouring needles), *Gantry angle* the *seed distance* on a needle and *Couch angle* the number of *seeds per needle*. The isocenter, biological optimization, scenario and sequencing options are disabled. With *visualize plan/beams* checked, the needles and seeds of the current steering information are shown in the slice and 3D views, and *Recenter* moves to the center of the target.
 
 .. _optParameters:
 
