@@ -4,10 +4,12 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     %
     % The energy fluence spectrum (functions 12 to 14 in table 2 of [1]) is a
     % thin-target bremsstrahlung spectrum attenuated by tungsten and
-    % aluminium,
+    % aluminium::
+    %
     %   psi(E) = [psi_thin(E) + c4 delta(E - 0.511 MeV)]
     %            exp(-mu_W(E) c1^2 - mu_Al(E) c2^2),
     %   psi_thin(E) = [1 + c3 E/Ee + (E/Ee)^2] [ln(Ee (Ee - E) / E + 1.65) - 0.5]
+    %
     % for E < Ee, with the mean kinetic energy Ee of the incident electrons,
     % the effective thicknesses c1^2 and c2^2 [g/cm^2] of tungsten and
     % aluminium, and the energy fluence c4 [MeV] of the 511 keV annihilation
@@ -33,18 +35,29 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
     % focal spectrum of a flattened beam softened off axis, stays an
     % Ali-Rogers spectrum.
     %
+    % The fits of Ali and Rogers to the spectra of nine linac beams, each
+    % with and without flattening filter, on and off axis [2], are
+    % available as presets (fromPreset). fromNominalEnergy interpolates
+    % them to a generic spectrum of any nominal energy between 4 and 25 MV.
+    %
     % call:
     %   spectrum = matRad_PhotonSpectrumAliRogers(parameters)
     %   spectrum = matRad_PhotonSpectrumAliRogers.fromPreset(presetName)
+    %   spectrum = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(nominalEnergy, hasFlatteningFilter)
     %
     % input:
-    %   parameters: struct with the fields electronEnergy [MeV], c1 and c2
-    %               [g^(1/2)/cm], c3, and optionally c4 [MeV], energySpread
-    %               [%], offAxisAngles [deg] and offAxisSoftening
-    %   presetName: one of presetNames(), the fits of table 5 of [1]
+    %   parameters:          struct with the fields electronEnergy [MeV],
+    %                        c1 and c2 [g^(1/2)/cm], c3, and optionally c4
+    %                        [MeV], energySpread [%], offAxisAngles [deg]
+    %                        and offAxisSoftening
+    %   presetName:          one of presetNames(), see fromPreset
+    %   nominalEnergy:       nominal energy [MV] between 4 and 25
+    %   hasFlatteningFilter: (optional) false for a flattening filter free
+    %                        beam, default true
     %
     % References
     %   [1] Ali, Rogers, Phys. Med. Biol. 57, 31 (2012)
+    %   [2] Ali, Rogers, Report CLRP 11-01, Carleton University (2011)
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -232,38 +245,101 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
         end
 
         function names = presetNames()
-            % Names of the fits of table 5 of Ali and Rogers (2012)
-            names = {'varian4', 'varian6', 'varian10', 'varian15', 'varian18', 'elekta6', 'elekta25', 'siemens6', 'siemens18'};
+            % Names of the presets: the nine linac beams of Ali and Rogers
+            % with flattening filter (e.g. 'varian6') and without
+            % (suffix FFF, e.g. 'varian6FFF')
+            presets = matRad_PhotonSpectrumAliRogers.presetTable();
+            names = presets.name;
         end
 
         function spectrum = fromPreset(presetName)
-            % Spectrum of one of the nine validated linac beams of Ali and
-            % Rogers (2012, table 5, function 13, central axis, with
-            % flattening filter): Varian Clinac 4, 6, 10, 15 and 18 MV,
-            % Elekta SL25 6 and 25 MV, Siemens KD 6 and 18 MV. The fitted
-            % spectra were scored in the central 100 cm^2 of a 40 x 40 cm^2
-            % field at 100 cm SSD, so the presets are 'phantomSurface'
-            % spectra with planeDistance 1000 mm.
+            % Spectrum of one of the nine linac beams of Ali and Rogers:
+            % Varian Clinac 4, 6, 10, 15 and 18 MV, Elekta SL25 6 and 25 MV
+            % and Siemens KD 6 and 18 MV, with flattening filter or, with
+            % the suffix FFF, without (function 13 with the parameters of
+            % table 1 of [2]). The spectra were scored at 100 cm SSD in a
+            % 40 x 40 cm^2 field, in the central 100 cm^2 and in the rim
+            % between 15 and 20 cm radius [1]. A preset is an off-axis
+            % table of both fits: the central fit up to the edge of the
+            % 100 cm^2 disc (3.23 deg), the off-axis fit at the
+            % area-weighted mean radius of the rim (17.62 cm, 9.99 deg),
+            % interpolated linearly in between and constant beyond. The
+            % reference spectrum of a preset is therefore the central fit.
+            % The spectra without flattening filter were simulated by
+            % removing the filter from the same beam models (copper plates
+            % of 2 mm and 6 mm replace it in the Varian and Elekta 6 MV
+            % beams), not taken from dedicated FFF linacs.
             matRad_cfg = MatRad_Config.instance();
-            % columns: c1 [g^(1/2)/cm], c2 [g^(1/2)/cm], c3, c4 * 100 [MeV], Ee [MeV]
-            table = [3.824 3.522 -1.222  0.308  3.75
-                     1.222 5.147 -1.186  0.881  5.76
-                     0.702 6.226 -1.285  3.891 10.46
-                     4.614 3.804 -1.060 14.034 14.58
-                     3.347 5.847 -1.228 43.160 18.33
-                     1.320 5.072 -1.109  2.526  6.49
-                     0.000 7.504 -1.274 57.864 19.02
-                     1.184 4.840 -1.161  1.416  6.83
-                     1.213 6.142 -1.126 12.522 14.94];
-            ix = find(strcmpi(presetName, matRad_PhotonSpectrumAliRogers.presetNames()), 1);
-            if isempty(ix)
-                matRad_cfg.dispError('Unknown Ali-Rogers preset ''%s''. Available: %s.', presetName, ...
-                                     strjoin(matRad_PhotonSpectrumAliRogers.presetNames(), ', '));
+            presets = matRad_PhotonSpectrumAliRogers.presetTable();
+            ix = find(strcmpi(presetName, presets.name), 1);
+            if ~ischar(presetName) || isempty(ix)
+                matRad_cfg.dispError('Unknown Ali-Rogers preset. Available: %s.', strjoin(presets.name, ', '));
             end
-            row = table(ix, :);
-            spectrum = matRad_PhotonSpectrumAliRogers(struct('c1', row(1), 'c2', row(2), 'c3', row(3), 'c4', row(4) / 100, ...
-                                                             'electronEnergy', row(5), 'plane', 'phantomSurface', ...
-                                                             'planeDistance', 1000));
+            rows = [presets.central(ix, :); presets.offAxis(ix, :)];
+            spectrum = matRad_PhotonSpectrumAliRogers(struct('c1', rows(:, 1)', 'c2', rows(:, 2)', 'c3', rows(:, 3)', ...
+                                                             'c4', rows(:, 4)' / 100, 'electronEnergy', rows(:, 5)', ...
+                                                             'offAxisAngles', presets.offAxisAngles, ...
+                                                             'plane', 'phantomSurface', 'planeDistance', 1000));
+        end
+
+        function spectrum = fromNominalEnergy(nominalEnergy, hasFlatteningFilter)
+            % Generic spectrum of a beam of nominal energy [MV] between 4
+            % and 25 MV, with or without flattening filter, from the
+            % presets of the Varian beams (4, 6, 10, 15 and 18 MV) and the
+            % Elekta 25 MV beam. At these energies the preset itself is
+            % returned. In between, the normalized spectra of the two
+            % neighbouring beams are interpolated linearly in the nominal
+            % energy, on the energy axis scaled by the electron energy Ee
+            % (interpolated likewise), for the central and the off-axis
+            % entry; the 511 keV line stays at 511 keV. The result is a
+            % histogram (matRad_FluenceSpectrumHistogram) with the off-axis
+            % angles of the presets. The fit parameters are not
+            % interpolated: apart from Ee they are no physical quantities
+            % and change irregularly between beams [2].
+            matRad_cfg = MatRad_Config.instance();
+            if nargin < 2
+                hasFlatteningFilter = true;
+            end
+            if ~isnumeric(nominalEnergy) || ~isscalar(nominalEnergy) || ~isfinite(nominalEnergy)
+                matRad_cfg.dispError('The nominal energy must be a finite scalar [MV].');
+            end
+            if ~isscalar(hasFlatteningFilter) || ~(islogical(hasFlatteningFilter) || any(hasFlatteningFilter == [0 1]))
+                matRad_cfg.dispError('hasFlatteningFilter must be true or false.');
+            end
+            energies = [4 6 10 15 18 25];
+            names = {'varian4', 'varian6', 'varian10', 'varian15', 'varian18', 'elekta25'};
+            if ~hasFlatteningFilter
+                names = strcat(names, 'FFF');
+            end
+            if nominalEnergy < energies(1) || nominalEnergy > energies(end)
+                matRad_cfg.dispError(['No generic photon spectrum for %g MV: the Ali-Rogers presets cover %g to %g MV. ', ...
+                                      'Give a spectrum in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum.'], ...
+                                     nominalEnergy, energies(1), energies(end));
+            end
+            ix = find(energies == nominalEnergy, 1);
+            if ~isempty(ix)
+                spectrum = matRad_PhotonSpectrumAliRogers.fromPreset(names{ix});
+                return
+            end
+            iHigh = find(energies > nominalEnergy, 1);
+            iLow = iHigh - 1;
+            w = (nominalEnergy - energies(iLow)) / (energies(iHigh) - energies(iLow));
+            low = matRad_PhotonSpectrumAliRogers.fromPreset(names{iLow});
+            high = matRad_PhotonSpectrumAliRogers.fromPreset(names{iHigh});
+            electronEnergy = (1 - w) * low.electronEnergy + w * high.electronEnergy;
+            edges = linspace(0, max(electronEnergy), ceil(max(electronEnergy) / 0.05) + 1);
+            fluence = zeros(numel(electronEnergy), numel(edges) - 1);
+            for row = 1:numel(electronEnergy)
+                fluence(row, :) = (1 - w) * matRad_PhotonSpectrumAliRogers.scaledEntryFluence(low, row, electronEnergy(row), edges) + ...
+                                  w * matRad_PhotonSpectrumAliRogers.scaledEntryFluence(high, row, electronEnergy(row), edges);
+            end
+            filterNames = {'without flattening filter', 'with flattening filter'};
+            spectrum = matRad_FluenceSpectrumHistogram(struct('energyEdges', edges, 'fluence', fluence, ...
+                                                              'offAxisAngles', low.offAxisAngles, ...
+                                                              'plane', 'phantomSurface', 'planeDistance', 1000, ...
+                                                              'title', sprintf('%g MV %s, interpolated between %s and %s', ...
+                                                                               nominalEnergy, filterNames{1 + logical(hasFlatteningFilter)}, ...
+                                                                               names{iLow}, names{iHigh})));
         end
 
         function [nodes, weights] = gaussLegendre8()
@@ -276,4 +352,84 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
         end
 
     end
+
+    methods (Static, Access = private)
+
+        function presets = presetTable()
+            % Fit parameters of table 1 of [2] (function 13): one row per
+            % beam with [c1 [g^(1/2)/cm], c2 [g^(1/2)/cm], c3,
+            % c4 * 100 [MeV], Ee [MeV]] of the central and the off-axis fit.
+            % The negative c4 of the off-axis fit of 'siemens18FFF'
+            % (-1.182e-2 MeV) is set to 0.
+            presets.name = {'varian4', 'varian4FFF', 'varian6', 'varian6FFF', 'varian10', 'varian10FFF', ...
+                            'varian15', 'varian15FFF', 'varian18', 'varian18FFF', 'elekta6', 'elekta6FFF', ...
+                            'elekta25', 'elekta25FFF', 'siemens6', 'siemens6FFF', 'siemens18', 'siemens18FFF'};
+            presets.central = [3.824 3.522 -1.222  0.308  3.75
+                               1.225 2.708 -0.988  0.159  3.75
+                               1.222 5.147 -1.186  0.881  5.76
+                               1.071 3.170 -1.035  0.477  5.77
+                               0.702 6.226 -1.285  3.891 10.46
+                               0.460 3.091 -0.985  0.540 10.47
+                               4.614 3.804 -1.060 14.034 14.58
+                               0.980 3.517 -0.905  2.421 14.60
+                               3.347 5.847 -1.228 43.160 18.33
+                               0.877 3.817 -0.928  4.333 18.39
+                               1.320 5.072 -1.109  2.526  6.49
+                               1.247 3.962 -1.084  1.686  6.49
+                               0.000 7.504 -1.274 57.864 19.02
+                               0.919 5.492 -0.963  8.277 19.07
+                               1.184 4.840 -1.161  1.416  6.83
+                               1.126 3.057 -1.032  0.925  6.83
+                               1.213 6.142 -1.126 12.522 14.94
+                               1.135 3.562 -0.837  4.290 14.96];
+            presets.offAxis = [2.718 3.302 -1.245  0.330  3.71
+                               1.199 2.771 -1.108  0.195  3.70
+                               1.087 3.865 -1.203  0.790  5.66
+                               1.015 3.249 -1.176  0.732  5.68
+                               0.709 4.445 -1.295  2.535 10.03
+                               0.430 3.127 -1.181  1.150 10.03
+                               2.092 3.640 -1.185  3.867 14.16
+                               0.859 3.480 -1.130  3.839 14.16
+                               1.101 4.865 -1.294  6.754 17.74
+                               0.715 3.808 -1.202  5.367 17.78
+                               1.172 3.751 -1.173  2.154  6.33
+                               1.210 3.719 -1.176  2.251  6.33
+                               0.453 6.020 -1.338 14.650 18.41
+                               0.599 5.268 -1.243 12.290 18.39
+                               1.041 3.626 -1.179  1.290  6.65
+                               1.002 3.334 -1.163  1.302  6.65
+                               1.832 4.610 -1.209  0.497 14.46
+                               1.562 4.020 -1.157  0.000 14.54];
+            % edge of the central 100 cm^2 disc and area-weighted mean
+            % radius of the rim between 150 and 200 mm, at 1000 mm
+            rimRadius = 2 / 3 * (200^3 - 150^3) / (200^2 - 150^2);
+            presets.offAxisAngles = atand([sqrt(100 / pi) * 10, rimRadius] / 1000);
+        end
+
+        function fluence = scaledEntryFluence(preset, row, electronEnergy, energyEdges)
+            % Normalized fluence of entry row of a preset in the bins
+            % energyEdges, with the continuum scaled from the electron
+            % energy of the entry to electronEnergy and the 511 keV line
+            % kept in place
+            entry = struct('c1', preset.c1(row), 'c2', preset.c2(row), 'c3', preset.c3(row), 'c4', preset.c4(row), ...
+                           'electronEnergy', preset.electronEnergy(row));
+            full = matRad_PhotonSpectrumAliRogers(entry);
+            entry.c4 = 0;
+            continuum = matRad_PhotonSpectrumAliRogers(entry);
+            lineEnergy = matRad_PhotonSpectrumAliRogers.annihilationEnergy;
+            % fraction of the line: outside its bin the full spectrum is
+            % the continuum scaled by (1 - fraction)
+            ownEdges = linspace(0, entry.electronEnergy, 101);
+            fullFluence = full.getBinnedSpectrum(0, ownEdges).fluence;
+            continuumFluence = continuum.getBinnedSpectrum(0, ownEdges).fluence;
+            outsideLine = ~(ownEdges(1:end - 1) <= lineEnergy & ownEdges(2:end) > lineEnergy);
+            lineFraction = 1 - sum(fullFluence(outsideLine)) / sum(continuumFluence(outsideLine));
+            scaled = continuum.getBinnedSpectrum(0, energyEdges * entry.electronEnergy / electronEnergy);
+            fluence = (1 - lineFraction) * scaled.fluence / sum(scaled.fluence);
+            lineBin = find(energyEdges(1:end - 1) <= lineEnergy & energyEdges(2:end) > lineEnergy, 1);
+            fluence(lineBin) = fluence(lineBin) + lineFraction;
+        end
+
+    end
+
 end

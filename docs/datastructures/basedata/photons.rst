@@ -56,34 +56,11 @@ Radial fluence distribution of a photon beam.
 
 machine.data.energySpectrum
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-(optional) Photon energy spectrum of the beam, used by the collapsed cone engine. It is stored as plain struct and converted to a spectrum object with :func:`matRad_FluenceSpectrum.create`.
-The field ``type`` selects the spectrum class by its short name, the remaining fields are the parameters of that class:
+(optional) Photon energy spectrum of the beam, stored as plain struct, see :ref:`photon_energy_spectra` below. Used by the collapsed cone engine; machines without spectrum use a generic spectrum of their nominal energy.
 
-* ``'histogram'`` (:class:`matRad_FluenceSpectrumHistogram`): ``fluence`` (relative fluence per bin) with ``energyEdges`` or ``energy`` (bin centers) [MeV]; optionally one row of ``fluence`` per entry of ``offAxisAngles`` [deg]. A struct without ``type`` with ``energy`` and ``fluence`` is read as histogram as well.
-* ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical photon spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
-* ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form for photon spectra of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``. ``matRad_PhotonSpectrumAliRogers.fromPreset`` provides their fits of nine clinical linac beams.
-
-By default the parameters describe the central axis (``represents``: ``'centralAxis'``). All types accept ``offAxisSoftening``, a struct with the field ``type``:
-
-* ``'none'`` (default): no off-axis variation.
-* ``'hvl'``: the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), the default of the ``'fippel'`` type.
-* ``'filter'``: the central axis spectrum is filtered by an effective mass thickness :math:`t(r)` [g/cm²] of ``material`` (``'aluminium'``, default, or ``'tungsten'``; attenuation coefficients of Ali and Rogers 2012), :math:`p(E, r) = p(E, 0)\, e^{-\mu(E) t(r)}`. :math:`t` is given in ``massThickness`` on the radial knots ``radius`` [mm], both starting at zero, interpolated linearly and held constant beyond the last knot. A flattened beam softens off axis, :math:`t < 0`. For the ``'aliRogers'`` type an aluminium thickness is exact, :math:`c_2(r)^2 = c_2^2 + t(r)`.
-
-Both models are photon attenuation models and cannot be used for other particles.
-
-Every spectrum also provides its reference spectrum (``getReferenceSpectrum``, or ``getBinnedSpectrum('reference')``): the fluence-weighted average of the spectra over the disc of radius ``referenceRadius`` [mm] (default 56.42 mm, i.e. 100 cm²) in the plane ``referenceDistance`` [mm] (default 1000 mm) from the source, where Ali and Rogers scored their spectra. An in-air fluence profile can be passed as weight. Without off-axis variation the reference spectrum is the central axis spectrum. ``radius`` of the ``'filter'`` model is given in the same plane. A dose engine can thus use the spectrum at each off-axis angle or the reference spectrum for the whole field; the collapsed cone engine builds its kernel from the reference spectrum.
-
-If only the reference spectrum is known, e.g. a measured or published spectrum of the central 100 cm², set ``represents`` to ``'referenceAverage'``. The parameters then describe the reference spectrum (uniform fluence over the reference disc), which is used as is, and the central axis spectrum is derived when it is first needed, as histogram whose reference average reproduces the given spectrum. This inversion is available for the ``'filter'`` model only; the ``'hvl'`` model and spectra tabulated per off-axis angle cannot be combined with ``'referenceAverage'``.
-
-All types also accept three fields that state what the spectrum describes:
-
-* ``particle``: ``'photon'`` (default), ``'electron'``, ``'positron'``, ``'neutron'`` or ``'proton'``, e.g. ``'electron'`` for the electron contamination of a source model. The analytical types (:class:`matRad_PhotonSpectrum`) describe photons only.
-* ``plane``: where the spectrum is defined: ``'unspecified'`` (default), ``'target'`` (below the target, before the flattening filter), ``'preCollimator'`` (after the flattening filter, if any, and before the jaws and the MLC; the measurable spectrum of the open beam) or ``'phantomSurface'`` (in the collimated field at the phantom surface).
-* ``planeDistance``: distance [mm] of that plane from the source along the central axis, empty if not given.
-
-The presets of ``matRad_PhotonSpectrumAliRogers.fromPreset`` are ``'phantomSurface'`` spectra at 1000 mm (central 100 cm² of a 40 x 40 cm² field at 100 cm SSD); they have no off-axis softening, so their central axis and reference spectra are equal. The collapsed cone engine accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra.
-
-``photons_Generic.mat`` contains an ``'aliRogers'`` ``'preCollimator'`` spectrum of the focal photons of a Siemens PRIMUS 6 MV beam after the flattening filter, fitted to the IAEA phase space ``SIEMENS_PRIMUS_6mv_20x20`` (:math:`E_e` = 6.2702 MeV, :math:`c_1` = 1.0647, :math:`c_2` = 5.3241, :math:`c_3` = -0.7384, :math:`c_4` = 0.01536 MeV on the central axis), with an aluminium ``'filter'`` softening to -11.6 g/cm² at 110 mm. Its mean energy is 1.88 MeV on the central axis and 1.81 MeV over the reference disc. Extra-focal photons and electron contamination are not included.
+machine.data.hasFlatteningFilter
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(optional) ``true`` for a flattened beam, ``false`` for a flattening filter free (FFF) beam. Selects the generic spectrum of machines without ``energySpectrum``. Default: ``true``. ``photons_Generic.mat`` describes a flattened beam.
 
 machine.data.kernelPos
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -107,3 +84,67 @@ whole central disc of radius ``kernelPos(2)`` into this entry, so it holds the k
 The SVD pencil beam engine puts this weight on the central pixel of the convolution grid, whatever ``intConvResolution``, and uses no
 other kernel value inside the disc. On a convolution grid with the tabulation spacing (0.5 mm for ``photons_Generic.mat``), this equals
 sampling the tabulated kernel directly.
+
+.. _photon_energy_spectra:
+
+Energy spectra
+--------------
+A fluence spectrum gives the relative number of particles per energy bin, optionally depending on the off-axis angle between a ray and the central axis. Spectra are objects of the class hierarchy :class:`matRad_FluenceSpectrum` (``matRad/basedata/fluenceSpectra``) and are stored in the machine data as plain structs.
+
+Storage and reading
+^^^^^^^^^^^^^^^^^^^
+:func:`matRad_FluenceSpectrum.create` turns any of the following into a spectrum object, and ``struct(spectrum)`` converts an object back into the stored struct:
+
+* a struct with the field ``type``, which selects the spectrum class by its short name; the remaining fields are the public properties of that class. Unknown fields are reported with a warning, invalid values raise an error.
+* a struct without ``type`` with ``fluence`` and ``energy`` (bin centers) or ``energyEdges`` [MeV], read as histogram.
+* the file name of an EGSnrc spectrum file (:func:`matRad_readEgsnrcSpectrum`), read as histogram. ``spectrum.writeEgsnrcSpectrum`` writes one.
+* a spectrum object, which is used as is.
+
+The types are:
+
+* ``'histogram'`` (:class:`matRad_FluenceSpectrumHistogram`): ``fluence`` (relative fluence per bin) with ``energyEdges`` or ``energy`` [MeV]; optionally one row of ``fluence`` per entry of ``offAxisAngles`` [deg]. Rebinning assumes a constant fluence per unit energy within each bin.
+* ``'fippel'`` (:class:`matRad_PhotonSpectrumFippel`): analytical photon spectrum :math:`E^l e^{-bE}` of `Fippel et al. (2003) Medical Physics <https://doi.org/10.1118/1.1543152>`_ with ``l``, ``b``, ``minEnergy`` and ``maxEnergy``.
+* ``'aliRogers'`` (:class:`matRad_PhotonSpectrumAliRogers`): functional form for photon spectra of `Ali and Rogers (2012) Physics in Medicine and Biology <https://doi.org/10.1088/0031-9155/57/1/31>`_ with ``electronEnergy``, ``c1``, ``c2``, ``c3`` and optionally ``c4`` (511 keV line), ``energySpread`` and ``offAxisAngles``.
+
+The fluence is always normalized when a spectrum is binned (``getBinnedSpectrum``), so the absolute scale of the stored fluence or parameters does not matter.
+
+What a spectrum describes
+^^^^^^^^^^^^^^^^^^^^^^^^^
+All types accept three fields that state what the spectrum describes:
+
+* ``particle``: ``'photon'`` (default), ``'electron'``, ``'positron'``, ``'neutron'`` or ``'proton'``, e.g. ``'electron'`` for the electron contamination of a source model. The analytical types (:class:`matRad_PhotonSpectrum`) describe photons only.
+* ``plane``: where the spectrum is defined: ``'unspecified'`` (default), ``'target'`` (below the target, before the flattening filter), ``'preCollimator'`` (after the flattening filter, if any, and before the jaws and the MLC; close to the measurable spectrum of the open beam) or ``'phantomSurface'`` (in the collimated field at the phantom surface).
+* ``planeDistance``: distance [mm] of that plane from the source along the central axis, empty if not given.
+
+Radial positions (the knots of the ``'filter'`` model and the reference disc) are always given in the plane ``referenceDistance`` [mm] from the source (default 1000 mm), independently of ``plane``.
+
+Off-axis variation
+^^^^^^^^^^^^^^^^^^
+A spectrum varies off axis in one of two ways:
+
+* **Off-axis table**: ``'histogram'`` and ``'aliRogers'`` spectra with several ``offAxisAngles`` give one spectrum per angle. The normalized spectra are interpolated linearly in the angle and held constant outside the table.
+* **Off-axis model** of a single spectrum, ``offAxisSoftening``, a struct with the field ``type``:
+
+  * ``'none'`` (default): no off-axis variation.
+  * ``'hvl'``: the energies of the central axis spectrum are scaled with the off-axis angle according to the half-value layer model of Fippel et al. (2003), the default of the ``'fippel'`` type.
+  * ``'filter'``: the central axis spectrum is filtered by an effective mass thickness :math:`t(r)` [g/cm²] of ``material`` (``'aluminium'``, default, or ``'tungsten'``; attenuation coefficients of Ali and Rogers 2012), :math:`p(E, r) = p(E, 0)\, e^{-\mu(E) t(r)}`. :math:`t` is given in ``massThickness`` on the radial knots ``radius`` [mm], both starting at zero, interpolated linearly and held constant beyond the last knot. A flattened beam softens off axis, :math:`t < 0`. For the ``'aliRogers'`` type an aluminium thickness is exact, :math:`c_2(r)^2 = c_2^2 + t(r)`.
+
+  Both models are photon attenuation models and cannot be used for other particles.
+
+Central axis and reference spectrum
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+Every spectrum provides its spectrum at any off-axis angle (``getBinnedSpectrum(angle)``) and its reference spectrum (``getReferenceSpectrum``, or ``getBinnedSpectrum('reference')``): the average of the spectra over the disc of radius ``referenceRadius`` [mm] (default 56.42 mm, i.e. 100 cm²) at ``referenceDistance`` (default 1000 mm), the region in which Ali and Rogers scored their central spectra. The average weights the disc uniformly, or with an in-air fluence profile passed as function handle. Without off-axis variation the reference spectrum is the central axis spectrum. A dose engine can thus use the spectrum at each off-axis angle or the reference spectrum for the whole field.
+
+By default the parameters of a spectrum describe the central axis (``represents``: ``'centralAxis'``). If only the reference spectrum is known, e.g. a measured or published spectrum of the central 100 cm², set ``represents`` to ``'referenceAverage'``: the parameters then describe the reference spectrum, which is used as is, and the central axis spectrum is derived when it is first needed, as histogram whose reference average reproduces the given spectrum. This inversion is available for the ``'filter'`` model only; the ``'hvl'`` model and off-axis tables cannot be combined with ``'referenceAverage'`` (an off-axis table states the spectrum at its angles directly).
+
+Published spectra and generic spectra by nominal energy
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+``matRad_PhotonSpectrumAliRogers.fromPreset`` provides the fits of `Ali and Rogers (2012) <https://doi.org/10.1088/0031-9155/57/1/31>`_ (function 13, parameters of table 1 of their report CLRP 11-01) to the spectra of nine linac beams: Varian Clinac 4, 6, 10, 15 and 18 MV, Elekta SL25 6 and 25 MV and Siemens KD 6 and 18 MV, each with flattening filter (e.g. ``'varian6'``) and without (``'varian6FFF'``). The spectra were scored at 100 cm SSD in a 40 x 40 cm² field, in the central 100 cm² and in the rim between 15 and 20 cm radius, so the presets are ``'phantomSurface'`` spectra at 1000 mm. A preset is an off-axis table of both fits: the central fit up to the edge of the 100 cm² disc (3.23°), so that it is also the reference spectrum, and the off-axis fit at the mean radius of the rim (17.6 cm, 9.99°). The flattening filter free spectra were simulated by removing the filter from the same beam models (with copper plates of 2 and 6 mm in the Varian and Elekta 6 MV beams), not taken from dedicated FFF linacs.
+
+``matRad_PhotonSpectrumAliRogers.fromNominalEnergy(nominalEnergy, hasFlatteningFilter)`` returns a generic spectrum for nominal energies between 4 and 25 MV from the Varian beams (4, 6, 10, 15 and 18 MV) and the Elekta 25 MV beam: the preset itself at these energies, and in between the normalized spectra of the two neighbouring beams interpolated linearly in the nominal energy, on the energy axis scaled by the mean electron energy :math:`E_e` (interpolated likewise), with the 511 keV line kept in place. The fit parameters themselves are not interpolated, since apart from :math:`E_e` they are no physical quantities.
+
+Use by the dose engines
+^^^^^^^^^^^^^^^^^^^^^^^
+The collapsed cone engine builds its polyenergetic kernel from the reference spectrum of ``pln.propDoseCalc.energySpectrum`` or, if not given, of ``machine.data.energySpectrum``. It accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra. Machines without spectrum use ``fromNominalEnergy`` with ``machine.data.energy`` and ``machine.data.hasFlatteningFilter``, with a message; outside 4 to 25 MV a spectrum has to be given.
+
+``photons_Generic.mat`` contains an ``'aliRogers'`` ``'preCollimator'`` spectrum of the focal photons of a Siemens PRIMUS 6 MV beam after the flattening filter, fitted to the IAEA phase space ``SIEMENS_PRIMUS_6mv_20x20`` (:math:`E_e` = 6.2702 MeV, :math:`c_1` = 1.0647, :math:`c_2` = 5.3241, :math:`c_3` = -0.7384, :math:`c_4` = 0.01536 MeV on the central axis), with an aluminium ``'filter'`` softening to -11.6 g/cm² at 110 mm. Its mean energy is 1.88 MeV on the central axis and 1.81 MeV over the reference disc. Extra-focal photons and electron contamination are not included.

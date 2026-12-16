@@ -195,18 +195,89 @@ assertTrue(all(spreadSpectrum.fluence(edges(1:end - 1) >= 6 * 1.075) == 0));
 
 function test_aliRogersPresets
 names = matRad_PhotonSpectrumAliRogers.presetNames();
-assertEqual(numel(names), 9);
-meanEnergy = zeros(size(names));
+assertEqual(numel(names), 18);
 for i = 1:numel(names)
     spectrum = matRad_PhotonSpectrumAliRogers.fromPreset(names{i});
-    binned = spectrum.getBinnedSpectrum(0);
+    binned = spectrum.getBinnedSpectrum(5);
     assertTrue(all(isfinite(binned.fluence)) && all(binned.fluence >= 0));
-    meanEnergy(i) = spectrum.meanEnergy();
+    assertEqual({spectrum.plane, spectrum.planeDistance}, {'phantomSurface', 1000});
 end
-% the mean energy increases with the nominal energy of the Varian beams
-assertTrue(all(diff(meanEnergy(1:4)) > 0));
-assertTrue(meanEnergy(2) > 1.3 && meanEnergy(2) < 2);
+% the mean energy increases with the nominal energy of the Varian beams,
+% and removing the flattening filter softens the beam
+varianBeams = {'varian4', 'varian6', 'varian10', 'varian15', 'varian18'};
+meanEnergy = zeros(2, numel(varianBeams));
+suffixes = {'', 'FFF'};
+for i = 1:numel(varianBeams)
+    for k = 1:2
+        spectrum = matRad_PhotonSpectrumAliRogers.fromPreset([varianBeams{i} suffixes{k}]);
+        meanEnergy(k, i) = spectrum.meanEnergy('reference');
+    end
+end
+assertTrue(all(all(diff(meanEnergy, 1, 2) > 0)));
+assertTrue(all(meanEnergy(2, :) < meanEnergy(1, :)));
+assertTrue(meanEnergy(1, 2) > 1.3 && meanEnergy(1, 2) < 2);
 assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers.fromPreset('noSuchLinac'));
+assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers.fromPreset(6));
+
+function test_aliRogersPresetOffAxisTable
+% Varian 6 MV: the central fit (CLRP-11-01 table 1, row 5) up to the edge
+% of the 100 cm^2 disc and thus as reference spectrum, the off-axis fit
+% (row 6) at the mean radius of the rim between 15 and 20 cm
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+central = matRad_PhotonSpectrumAliRogers(struct('c1', 1.222, 'c2', 5.147, 'c3', -1.186, 'c4', 0.00881, 'electronEnergy', 5.76));
+rim = matRad_PhotonSpectrumAliRogers(struct('c1', 1.087, 'c2', 3.865, 'c3', -1.203, 'c4', 0.00790, 'electronEnergy', 5.66));
+assertElementsAlmostEqual(preset.offAxisAngles, atand([sqrt(100 / pi) * 10, 176.190476] / 1000), 'absolute', 1e-6);
+edges = linspace(0, 5.76, 116);
+centralFluence = central.getBinnedSpectrum(0, edges).fluence;
+rimFluence = rim.getBinnedSpectrum(0, edges).fluence;
+for angle = {0, 3, 'reference'}
+    assertElementsAlmostEqual(preset.getBinnedSpectrum(angle{1}, edges).fluence, centralFluence, 'relative', 1e-10);
+end
+for angle = {preset.offAxisAngles(2), 15}
+    assertElementsAlmostEqual(preset.getBinnedSpectrum(angle{1}, edges).fluence, rimFluence, 'relative', 1e-10);
+end
+middle = preset.getBinnedSpectrum(mean(preset.offAxisAngles), edges).fluence;
+assertElementsAlmostEqual(middle, 0.5 * (centralFluence + rimFluence), 'relative', 1e-10);
+
+function test_spectrumFromNominalEnergy
+% at the nominal energies of the Varian beams and the Elekta 25 MV beam the
+% presets themselves
+assertEqual(struct(matRad_PhotonSpectrumAliRogers.fromNominalEnergy(10)), ...
+            struct(matRad_PhotonSpectrumAliRogers.fromPreset('varian10')));
+assertEqual(struct(matRad_PhotonSpectrumAliRogers.fromNominalEnergy(25, false)), ...
+            struct(matRad_PhotonSpectrumAliRogers.fromPreset('elekta25FFF')));
+% in between interpolated histograms whose mean energy increases with the
+% nominal energy
+energies = [4 5 6 8 10 12 15 16.5 18 20 22 25];
+for hasFlatteningFilter = [true false]
+    previous = 0;
+    for energy = energies
+        spectrum = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(energy, hasFlatteningFilter);
+        binned = spectrum.getBinnedSpectrum(10);
+        assertTrue(all(isfinite(binned.fluence)) && all(binned.fluence >= 0));
+        current = spectrum.meanEnergy('reference');
+        assertTrue(current > previous);
+        previous = current;
+    end
+end
+spectrum = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(20);
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian18');
+assertTrue(isa(spectrum, 'matRad_FluenceSpectrumHistogram'));
+assertEqual(spectrum.offAxisAngles, preset.offAxisAngles);
+assertEqual({spectrum.particle, spectrum.plane, spectrum.planeDistance}, {'photon', 'phantomSurface', 1000});
+% the 511 keV line stays at 511 keV
+reference = spectrum.getReferenceSpectrum();
+lineBin = find(reference.energyEdges(1:end - 1) <= 0.511 & reference.energyEdges(2:end) > 0.511);
+assertTrue(reference.fluence(lineBin) > 2 * max(reference.fluence([lineBin - 1, lineBin + 1])));
+% close to a nominal energy the interpolation approaches the preset
+near = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(6 - 1e-6);
+preset = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+edges = linspace(0, 5.76, 116);
+assertElementsAlmostEqual(near.getBinnedSpectrum(10, edges).fluence, preset.getBinnedSpectrum(10, edges).fluence, 'absolute', 5e-4);
+invalid = {{3}, {30}, {'6'}, {[6 10]}, {6, 2}, {6, 'yes'}};
+for i = 1:numel(invalid)
+    assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers.fromNominalEnergy(invalid{i}{:}));
+end
 
 function test_aliRogersOffAxisTable
 table = struct('electronEnergy', 6, 'c1', [1.2 2], 'c2', [5 5], 'c3', -1.2, 'offAxisAngles', [0 10]);
@@ -392,7 +463,7 @@ assertExceptionThrown(@() matRad_PhotonSpectrumAliRogers(setfield(helper_focalPr
 
 function test_referenceSpectrum
 % without off-axis variation the reference is the central axis spectrum
-preset = matRad_PhotonSpectrumAliRogers.fromPreset('siemens6');
+preset = matRad_PhotonSpectrumAliRogers(struct('c1', 1.184, 'c2', 4.840, 'c3', -1.161, 'c4', 0.01416, 'electronEnergy', 6.83));
 reference = preset.getReferenceSpectrum();
 central = preset.getBinnedSpectrum(0);
 assertEqual(reference.offAxisAngle, 'reference');

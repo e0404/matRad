@@ -21,28 +21,27 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     % The parameters of a spectrum describe the central axis (property
     % represents 'centralAxis', default). Spectra without own off-axis data
     % can be softened off axis with the property offAxisSoftening, a struct
-    % with the field type:
-    %   'none':     no off-axis variation (default)
-    %   'hvl':      the energies of the central axis spectrum are scaled by
-    %               s(theta) = (<mu(0)>/<mu(theta)>)^(1/nu) with the ratio of
-    %               the mean attenuation coefficients of water given as a
-    %               polynomial in theta [deg] fitted to half-value layer
-    %               measurements (Fippel et al 2003, equations 15 to 21),
-    %               see softeningFactor
-    %   'filter':   the central axis spectrum is filtered by an effective
-    %               mass thickness t(r) [g/cm^2] of material ('aluminium',
-    %               default, or 'tungsten'), p(E, r) = p(E, 0)
-    %               exp(-mu(E) t(r)) with the mass attenuation coefficients
-    %               of Ali and Rogers (2012, table 3). t is given on radial
-    %               knots radius [mm] in the plane referenceDistance from
-    %               the source (radius(1) = 0, massThickness(1) = 0),
-    %               interpolated linearly and held constant beyond the last
-    %               knot. A flattened beam softens off axis, t < 0. For
-    %               Ali-Rogers spectra the 'aluminium' filter is exact,
-    %               c2(r)^2 = c2^2 + t(r) [2]; for other spectra the
-    %               transmission is integrated over each bin and held at
-    %               its value at 0.1 MeV below 0.1 MeV, since a negative
-    %               thickness amplifies low energies without bound.
+    % whose field type selects the model:
+    %
+    % - 'none': no off-axis variation (default)
+    % - 'hvl': the energies of the central axis spectrum are scaled by
+    %   s(theta) = (<mu(0)>/<mu(theta)>)^(1/nu) with the ratio of the mean
+    %   attenuation coefficients of water given as a polynomial in theta
+    %   [deg] fitted to half-value layer measurements (Fippel et al 2003,
+    %   equations 15 to 21), see softeningFactor
+    % - 'filter': the central axis spectrum is filtered by an effective
+    %   mass thickness t(r) [g/cm^2] of material ('aluminium', default, or
+    %   'tungsten'), p(E, r) = p(E, 0) exp(-mu(E) t(r)) with the mass
+    %   attenuation coefficients of Ali and Rogers (2012, table 3). t is
+    %   given on radial knots radius [mm] in the plane referenceDistance
+    %   from the source (radius(1) = 0, massThickness(1) = 0), interpolated
+    %   linearly and held constant beyond the last knot. A flattened beam
+    %   softens off axis, t < 0. For Ali-Rogers spectra the 'aluminium'
+    %   filter is exact, c2(r)^2 = c2^2 + t(r) [2]; for other spectra the
+    %   transmission is integrated over each bin and held at its value at
+    %   0.1 MeV below 0.1 MeV, since a negative thickness amplifies low
+    %   energies without bound.
+    %
     % Both are photon attenuation models and only available for photon
     % spectra.
     %

@@ -592,9 +592,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
             % Returns the photon spectrum object (matRad_FluenceSpectrum) of
             % the given spectrum (see matRad_FluenceSpectrum.create) or else
-            % of machine.data.energySpectrum. Machines without spectrum and a
-            % nominal energy of 6 MV use the 6 MV spectrum of ompMC until the
-            % machine data provides one. Only photon spectra are accepted,
+            % of machine.data.energySpectrum. Machines without spectrum use
+            % the generic Ali-Rogers spectrum of their nominal energy
+            % machine.data.energy (4 to 25 MV) with or without flattening
+            % filter (machine.data.hasFlatteningFilter, default true), see
+            % matRad_PhotonSpectrumAliRogers.fromNominalEnergy. Only photon spectra are accepted,
             % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
             % An empty spectrum comes with the reason in msg.
             source = [];
@@ -608,17 +610,20 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 source = energySpectrum;
             elseif isfield(machine.data, 'energySpectrum')
                 source = machine.data.energySpectrum;
-            elseif isfield(machine.data, 'energy') && machine.data.energy == 6
-                matRad_cfg = MatRad_Config.instance();
-                spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
-                if exist(spectrumFile, 'file') == 2
-                    source = spectrumFile;
-                    msg = 'The machine contains no energy spectrum, the Mohan 6 MV spectrum of ompMC is used.';
+            elseif isfield(machine.data, 'energy')
+                hasFlatteningFilter = matRad_getFieldOrDefault(machine.data, 'hasFlatteningFilter', true);
+                try
+                    source = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(machine.data.energy, hasFlatteningFilter);
+                    filterNames = {'flattening filter free', 'flattened'};
+                    msg = sprintf('The machine contains no energy spectrum, the generic %g MV %s spectrum of Ali and Rogers is used.', ...
+                                  machine.data.energy, filterNames{1 + logical(hasFlatteningFilter)});
+                catch err
+                    msg = err.message;
                 end
             end
             if isempty(source)
                 spectrum = [];
-                msg = 'No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum!';
+                msg = strtrim(sprintf('No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum! %s', msg));
                 return
             end
             spectrum = matRad_FluenceSpectrum.create(source);

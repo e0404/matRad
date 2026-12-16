@@ -254,14 +254,18 @@ machine = helper_removeSpectrum(matRad_loadMachine(pln));
 matRad_cfg = MatRad_Config.instance();
 spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
 
-% 6 MV machine without spectrum: the 6 MV spectrum of ompMC
+% machine without spectrum: the generic Ali-Rogers spectrum of its nominal
+% energy, with flattening filter unless the machine says otherwise
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
-assertFalse(isempty(msg));
-helper_assertSameSpectrum(spectrum, matRad_FluenceSpectrumHistogram(spectrumFile));
-data = matRad_readEgsnrcSpectrum(spectrumFile);
-binned = spectrum.getBinnedSpectrum(0);
-assertEqual(binned.energy, data.energy);
-assertElementsAlmostEqual(binned.fluence, data.fluence, 'relative', 1e-12);
+assertFalse(isempty(strfind(msg, 'generic 6 MV flattened')));
+helper_assertSameSpectrum(spectrum, matRad_PhotonSpectrumAliRogers.fromPreset('varian6'));
+machine.data.energy = 8;
+machine.data.hasFlatteningFilter = false;
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
+assertFalse(isempty(strfind(msg, 'flattening filter free')));
+helper_assertSameSpectrum(spectrum, matRad_PhotonSpectrumAliRogers.fromNominalEnergy(8, false));
+assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+machine.data.energy = 6;
 
 % spectrum of the machine (untyped histogram or typed struct), overruled by
 % a given spectrum, spectrum file or spectrum object
@@ -286,12 +290,12 @@ returned = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset
 preset.c3 = -1;
 assertEqual(returned.c3, -1);
 
-% other energies need a spectrum
+% energies outside 4 to 25 MV need a spectrum
 machine = helper_removeSpectrum(machine);
-machine.data.energy = 10;
+machine.data.energy = 30;
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine);
 assertTrue(isempty(spectrum));
-assertFalse(isempty(msg));
+assertFalse(isempty(strfind(msg, '30 MV')));
 assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
 pln.propDoseCalc.energySpectrum = given;
 assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
@@ -326,7 +330,7 @@ assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, binned.fluence, 're
 
 % the kernel uses the reference spectrum, which differs from the central
 % axis spectrum if the spectrum is softened off axis
-softened = matRad_PhotonSpectrumAliRogers.fromPreset('varian6');
+softened = matRad_PhotonSpectrumAliRogers(struct('c1', 1.222, 'c2', 5.147, 'c3', -1.186, 'c4', 0.00881, 'electronEnergy', 5.76));
 softened.offAxisSoftening = struct('type', 'filter', 'radius', [0 100], 'massThickness', [0 -10]);
 pln.propDoseCalc.energySpectrum = softened;
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);

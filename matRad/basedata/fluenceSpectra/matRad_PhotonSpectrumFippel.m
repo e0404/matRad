@@ -2,8 +2,10 @@ classdef matRad_PhotonSpectrumFippel < matRad_PhotonSpectrum
     % matRad_PhotonSpectrumFippel: analytical photon spectrum of the virtual
     % energy fluence model of Fippel et al (2003)
     %
-    % The central axis photon fluence spectrum is
+    % The central axis photon fluence spectrum is::
+    %
     %   p(E) ~ E^l exp(-b E),   minEnergy <= E <= maxEnergy,
+    %
     % with the most probable energy l / b and the mean energy (l + 1) / b
     % (equations 12 to 14). Off axis, the energies are scaled by the
     % softening factor s(theta) of the half-value layer model (equations 15
