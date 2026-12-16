@@ -250,6 +250,8 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
             if isempty(this.spectrumModel)
                 matRad_cfg.dispError('%s', msg);
+            elseif strcmp(this.spectrumModel.component, 'primary')
+                matRad_cfg.dispWarning('%s', msg);
             elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
@@ -598,7 +600,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % filter (machine.data.hasFlatteningFilter, default true), see
             % matRad_PhotonSpectrumAliRogers.fromNominalEnergy. Only photon spectra are accepted,
             % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
-            % An empty spectrum comes with the reason in msg.
+            % The engine has a single photon source, so the spectrum should
+            % hold all photons (component 'total'); a 'primary' spectrum is
+            % used with a message, since it lacks the softer head scatter,
+            % a 'headScatter' spectrum is rejected. An empty spectrum comes
+            % with the reason in msg.
             source = [];
             msg = '';
             if ~isempty(energySpectrum)
@@ -630,6 +636,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             if ~strcmp(spectrum.particle, 'photon')
                 msg = sprintf('The collapsed cone engine needs a photon spectrum, not a %s spectrum!', spectrum.particle);
                 spectrum = [];
+            elseif strcmp(spectrum.component, 'headScatter')
+                msg = 'The collapsed cone engine needs the spectrum of all photons (component ''total''), not of the head scatter only!';
+                spectrum = [];
+            elseif strcmp(spectrum.component, 'primary')
+                msg = strtrim(sprintf(['%s The energy spectrum holds the primary photons only (component ''primary''): without the softer ' ...
+                                       'head scatter the kernel is slightly too hard.'], msg));
             end
         end
 

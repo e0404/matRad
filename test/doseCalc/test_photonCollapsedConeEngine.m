@@ -290,6 +290,15 @@ returned = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(preset
 preset.c3 = -1;
 assertEqual(returned.c3, -1);
 
+% the engine needs all photons: a primary spectrum is used with a message,
+% a head scatter spectrum is rejected
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(setfield(given, 'component', 'primary'), machine); %#ok<SFLD>
+assertEqual(spectrum.component, 'primary');
+assertFalse(isempty(strfind(msg, 'primary photons only')));
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(setfield(given, 'component', 'headScatter'), machine); %#ok<SFLD>
+assertTrue(isempty(spectrum));
+assertFalse(isempty(strfind(msg, 'head scatter only')));
+
 % energies outside 4 to 25 MV need a spectrum
 machine = helper_removeSpectrum(machine);
 machine.data.energy = 30;

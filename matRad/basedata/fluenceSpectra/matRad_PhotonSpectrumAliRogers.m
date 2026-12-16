@@ -132,6 +132,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
         function fluence = filteredBinFluence(this, energyEdges, material, massThickness)
             % Exact filtration: the mass thickness adds to c1^2
             % ('tungsten') or c2^2 ('aluminium')
+            checkFilteredThickness(this, material, massThickness);
             extraThickness = [strcmp(material, 'tungsten') strcmp(material, 'aluminium')] * massThickness;
             fluence = binFluenceOfEntry(this, 1, energyEdges, extraThickness);
         end
@@ -203,6 +204,26 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             if any(diff(this.offAxisAngles) <= 0) || any(this.offAxisAngles < 0)
                 matRad_cfg.dispError('The off-axis angles of the Ali-Rogers spectrum must be increasing and non-negative.');
             end
+            if strcmp(this.offAxisSoftening.type, 'filter')
+                checkFilteredThickness(this, this.offAxisSoftening.material, this.offAxisSoftening.massThickness);
+            end
+        end
+
+        function checkFilteredThickness(this, material, massThickness)
+            % Raises an error if the 'filter' mass thicknesses [g/cm^2]
+            % remove more of the material than the spectrum contains: a
+            % negative total thickness c1^2 + t ('tungsten') or c2^2 + t
+            % ('aluminium') would amplify low energies without bound
+            coefficient = 'c2';
+            if strcmp(material, 'tungsten')
+                coefficient = 'c1';
+            end
+            thickness = min(this.(coefficient).^2);
+            if thickness + min(massThickness) < 0
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError(['The ''filter'' off-axis softening removes %g g/cm^2 of %s, more than the Ali-Rogers spectrum ' ...
+                                      'contains (%s^2 = %g g/cm^2).'], -min(massThickness), material, coefficient, thickness);
+            end
         end
 
     end
@@ -264,7 +285,15 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             % 100 cm^2 disc (3.23 deg), the off-axis fit at the
             % area-weighted mean radius of the rim (17.62 cm, 9.99 deg),
             % interpolated linearly in between and constant beyond. The
-            % reference spectrum of a preset is therefore the central fit.
+            % reference spectrum of a preset is therefore the central fit,
+            % which is all the collapsed cone engine uses. The spectrum on
+            % the central axis itself is harder than the disc average, so
+            % getBinnedSpectrum(0) of a preset is slightly too soft (the
+            % Siemens PRIMUS 6 MV spectrum of photons_Generic.mat has a mean
+            % energy of 1.78 MeV on the axis and 1.72 MeV over the disc).
+            % The presets are 'total' spectra (all photons, including head
+            % scatter) at the phantom surface at 1000 mm with fieldSize
+            % 400 mm.
             % The spectra without flattening filter were simulated by
             % removing the filter from the same beam models (copper plates
             % of 2 mm and 6 mm replace it in the Varian and Elekta 6 MV
@@ -279,7 +308,8 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             spectrum = matRad_PhotonSpectrumAliRogers(struct('c1', rows(:, 1)', 'c2', rows(:, 2)', 'c3', rows(:, 3)', ...
                                                              'c4', rows(:, 4)' / 100, 'electronEnergy', rows(:, 5)', ...
                                                              'offAxisAngles', presets.offAxisAngles, ...
-                                                             'plane', 'phantomSurface', 'planeDistance', 1000));
+                                                             'plane', 'phantomSurface', 'planeDistance', 1000, ...
+                                                             'component', 'total', 'fieldSize', 400));
         end
 
         function spectrum = fromNominalEnergy(nominalEnergy, hasFlatteningFilter)
@@ -337,6 +367,7 @@ classdef matRad_PhotonSpectrumAliRogers < matRad_PhotonSpectrum
             spectrum = matRad_FluenceSpectrumHistogram(struct('energyEdges', edges, 'fluence', fluence, ...
                                                               'offAxisAngles', low.offAxisAngles, ...
                                                               'plane', 'phantomSurface', 'planeDistance', 1000, ...
+                                                              'component', 'total', 'fieldSize', 400, ...
                                                               'title', sprintf('%g MV %s, interpolated between %s and %s', ...
                                                                                nominalEnergy, filterNames{1 + logical(hasFlatteningFilter)}, ...
                                                                                names{iLow}, names{iHigh})));

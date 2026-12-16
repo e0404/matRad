@@ -20,8 +20,8 @@ classdef matRad_FluenceSpectrumHistogram < matRad_FluenceSpectrum
     %               energy (bin centers [MeV], the edges are placed in the
     %               middle between the centers), and optionally
     %               offAxisAngles [deg], title, offAxisSoftening and the
-    %               metadata particle, plane and planeDistance (see
-    %               matRad_FluenceSpectrum)
+    %               metadata particle, plane, planeDistance, component
+    %               and fieldSize (see matRad_FluenceSpectrum)
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %

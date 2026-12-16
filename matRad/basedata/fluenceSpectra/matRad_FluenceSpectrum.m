@@ -76,6 +76,19 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     %                   the collimated field at the phantom surface)
     %   planeDistance:  distance [mm] of the plane from the source along the
     %                   central axis, empty if not given
+    %   component:      which particles of the beam the spectrum holds, one
+    %                   of componentNames(): 'total' (default, all
+    %                   particles that leave the treatment head, as needed
+    %                   by single-source models such as the collapsed cone
+    %                   engine), 'primary' (particles that trace back to the
+    %                   target spot) or 'headScatter' (particles scattered
+    %                   in the treatment head, e.g. in the flattening
+    %                   filter, the primary collimator and the jaws)
+    %   fieldSize:      side length [mm] of the square field, in the plane
+    %                   referenceDistance from the source, in which the
+    %                   spectrum was determined, empty if not given. The
+    %                   head scatter, and with it a 'total' spectrum,
+    %                   depends on the field size.
     %
     % Radial positions (the knots of the 'filter' model and the reference
     % disc) are given in the plane referenceDistance [mm] from the source,
@@ -112,6 +125,8 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
         referenceRadius = 56.418958354775630 % radius [mm] of the reference disc, sqrt(100 cm^2 / pi)
         referenceDistance = 1000 % distance [mm] from the source of the plane of the reference disc and the radial knots
         represents = 'centralAxis' % what the parameters describe: 'centralAxis' or 'referenceAverage'
+        component = 'total' % which particles the spectrum holds, one of componentNames()
+        fieldSize = [] % side length [mm] of the square field of the spectrum at referenceDistance, empty: not given
     end
 
     properties (Access = protected)
@@ -165,6 +180,17 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             this.planeDistance = double(value);
         end
 
+        function set.component(this, value)
+            this.component = matRad_FluenceSpectrum.checkOption(value, matRad_FluenceSpectrum.componentNames(), 'component');
+        end
+
+        function set.fieldSize(this, value)
+            if ~isempty(value)
+                value = matRad_FluenceSpectrum.checkPositiveScalar(value, 'fieldSize');
+            end
+            this.fieldSize = double(value);
+        end
+
         function set.referenceRadius(this, value)
             this.referenceRadius = matRad_FluenceSpectrum.checkPositiveScalar(value, 'referenceRadius');
         end
@@ -202,8 +228,8 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             %   spectrum:       struct with the fields energyEdges, energy
             %                   (bin centers [MeV]), fluence (relative
             %                   fluence per bin, normalized to a sum of one),
-            %                   offAxisAngle, particle, plane and
-            %                   planeDistance
+            %                   offAxisAngle, particle, plane,
+            %                   planeDistance, component and fieldSize
             matRad_cfg = MatRad_Config.instance();
             if nargin < 2 || isempty(offAxisAngle)
                 offAxisAngle = 0;
@@ -376,7 +402,7 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             else
                 position = sprintf('%g deg off axis', spectrum.offAxisAngle);
             end
-            fprintf(fid, '%s, %s, plane %s, %s (matRad)\n', this.name, this.particle, plane, position);
+            fprintf(fid, '%s, %s (%s), plane %s, %s (matRad)\n', this.name, this.particle, this.component, plane, position);
             fprintf(fid, '%d, %.8g, 0\n', numel(spectrum.fluence), spectrum.energyEdges(1));
             fprintf(fid, '%.8g, %.10g\n', [spectrum.energyEdges(2:end); spectrum.fluence]);
         end
@@ -527,7 +553,8 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             end
             spectrum = struct('energyEdges', energyEdges, 'energy', this.binCenters(energyEdges), ...
                               'fluence', fluence / sum(fluence), 'offAxisAngle', offAxisAngle, ...
-                              'particle', this.particle, 'plane', this.plane, 'planeDistance', this.planeDistance);
+                              'particle', this.particle, 'plane', this.plane, 'planeDistance', this.planeDistance, ...
+                              'component', this.component, 'fieldSize', this.fieldSize);
         end
 
         function energy = binCenters(this, energyEdges) %#ok<INUSL>
@@ -584,6 +611,12 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % Planes in which a spectrum can be defined, see the class
             % description
             names = {'unspecified', 'target', 'preCollimator', 'phantomSurface'};
+        end
+
+        function names = componentNames()
+            % Components of the beam a spectrum can hold, see the class
+            % description
+            names = {'total', 'primary', 'headScatter'};
         end
 
         function spectrum = create(input)
