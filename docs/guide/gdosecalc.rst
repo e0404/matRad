@@ -86,6 +86,42 @@ The dose delivered to a certain voxel *i* from bixel *j* is stored as dose influ
 
 An experimental Monte Carlo dose engine based on a the reimplementation `ompMC <https://github.com/edoerner/ompMC>`_ of the `EGSnrc <https://www.irs.inms.nrc.ca/EGSnrc/>`_ Monte Carlo code by Edgardo Doerner is available in :class:`DoseEngines.matRad_PhotonOmpMCEngine` class. It is not yet fully functional, especially the source characteristics are not fully compatible with the machine files / base data.
 
+Collapsed Cone Convolution
+##########################
+
+The collapsed cone convolution/superposition engine :class:`DoseEngines.matRad_PhotonCollapsedConeEngine` (short name ``'CCC'``) follows `Ahnesjö (1989) Medical Physics <https://doi.org/10.1118/1.596360>`_. It handles lateral electron and scatter disequilibrium in heterogeneous tissue, e.g. in and behind lung, considerably better than the pencil beam engine, while being much faster than Monte Carlo. It computes both dose influence matrices and forward doses with the same per-bixel algorithm, so that ``dij.physicalDose{1} * w`` equals the forward dose when the dij sampling is disabled.
+
+For each bixel the engine
+
+1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the machine penumbra, multiplied by the primary fluence profile ``machine.data.primaryFluence``, the inverse square law and the attenuation along the radiological depth,
+2. transports the TERMA with collapsed cones (default 12 polar x 8 azimuthal directions, polar axis along the beam axis) on a sub-volume of the dose grid that extends ``scatterCutOff`` around the TERMA. For each direction the volume is traversed plane by plane on a sheared lattice anchored to the dose grid, so that every voxel is visited exactly once per direction, and the recursion of Ahnesjö is applied to the primary and scatter kernel components with density scaled step lengths (relative electron density of the ray tracing, interpolated on the dose grid),
+3. returns the dose on the voxels within ``max(geometricLateralCutOff, scatterCutOff)`` around the ray, optionally reduced by the lateral dij sampling shared with the SVD engine (:func:`matRad_sampleDij`).
+
+For forward dose calculations with the default ``kernelSettings.tilt = 'beam'`` all bixels of a beam share the cone directions and the transport lattice. Since the transport is linear in the TERMA, the engine then accumulates the weighted TERMA of all bixels of a beam and runs a single transport per beam (``beamForward``, default *true*), which is much faster than the bixel by bixel calculation. Without the lateral cut-offs the result equals the dose influence matrix times the weights; with the cut-offs the beam level dose additionally contains the scatter of each bixel beyond ``scatterCutOff``.
+
+The kernel data is split into machine independent physics data and the beam quality of the machine. The kernel database ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat`` contains monoenergetic energy deposition kernels in water, computed with EGSnrc/EDKnrc for 18 energies between 0.1 and 25 MeV (covering nominal energies up to 25 MV), and the mass attenuation coefficients of water; the scripts that generate it are in ``tools/collapsedConeKernels``. At initialization the engine combines the monoenergetic kernels with the TERMA weights of the reference photon energy spectrum (``machine.data.energySpectrum`` or ``pln.propDoseCalc.energySpectrum``, given as tabulated histogram or as analytical spectrum of Fippel et al. or Ali and Rogers, see :class:`matRad_FluenceSpectrum` and the photon base data documentation; the reference spectrum averages a spectrum with off-axis softening over the central 100 cm² at 100 cm; :func:`matRad_combineCollapsedConeKernel`) and fits the polyenergetic kernel per polar bin with one exponential for the primary and one for the scatter component (:func:`matRad_fitCollapsedConeKernel`). The fit starts at half the smallest voxel size of the dose grid, since energy deposited closer to the interaction point stays in the source voxel. The fitted kernel is derived data and is cached by :func:`matRad_getCollapsedConeKernel` for identical database, spectrum and fit settings. ``photons_Generic.mat`` contains the spectrum of the focal photons of a 6 MV beam; other machines without spectrum use a generic spectrum of their nominal energy between 4 and 25 MV, interpolated from the published fits of Ali and Rogers (``matRad_PhotonSpectrumAliRogers.fromNominalEnergy``, flattened or flattening filter free according to ``machine.data.hasFlatteningFilter``); spectral bins outside the energy range of the database use the kernel of the closest energy, with a warning if they carry more than 1 % of the TERMA.
+
+The absolute dose is normalized at initialization so that the broad field central axis depth dose in water matches the analytical depth dose of the SVD pencil beam base data of the machine at ``normalizationDepth``. With ``hardeningCorrection`` (default) the TERMA uses the effective attenuation :math:`\mu(d) = \mu_0 / (1 + \beta d)` of the radiological depth :math:`d`, with :math:`\mu_0` and :math:`\beta` fitted to the same machine depth dose between 10 and 300 mm, which approximates the spectral hardening of the beam.
+
+The transport is implemented as C++ mex file ``matRad_collapsedConeMex`` with optional OpenMP parallelization, and as vectorized MATLAB/Octave implementation :func:`matRad_collapsedConeTransport` that is used automatically, with identical results up to the floating point summation order, when the mex file is not compiled. The MATLAB/Octave implementation transports all cone directions that share a dominant axis together, follows the precision of the TERMA and runs on the GPU for ``gpuArray`` inputs. The mex file is compiled with
+
+.. code-block:: matlab
+
+    matRad_compileCollapsedConeMex();                         % mex (MATLAB) or mkoctfile --mex (Octave), with OpenMP
+    matRad_compileCollapsedConeMex('useOpenMP', false);       % without OpenMP
+    matRad_compileCollapsedConeMex('staticRuntime', true);    % MATLAB on Linux: link libstdc++/libgcc statically
+
+The static C++ runtime is needed when the system compiler is newer than the one supported by the MATLAB release.
+
+The engine specific options in ``pln.propDoseCalc`` are listed in the :ref:`pln documentation <pln>`. Known limitations:
+
+* the spectral hardening is approximated by the effective attenuation above; there is no off-axis softening and no spectral kernel,
+* the kernel is computed in water and scaled with the relative electron density,
+* with ``kernelSettings.tilt = 'ray'`` the transport lattice differs between bixels and the summed dose shows ray effect aliasing; the default ``'beam'`` tilt avoids it, but some residual ray effect remains for narrow fields in low density tissue,
+* the computation time grows with ``scatterCutOff``; smaller values underestimate the scatter dose of large fields. Dose influence matrices are computed bixel by bixel (about 1 s per bixel on a 3 mm grid with the default settings).
+
+The script ``tools/matRad_validatePhotonCollapsedCone.m`` compares the engine with the SVD pencil beam engine and ompMC in water and in a water/lung/water slab phantom, and ``matRad_example23_photonCollapsedCone`` shows its use in a treatment plan.
+
 Base data / Machine
 ###################
 

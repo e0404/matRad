@@ -1,0 +1,825 @@
+classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineAbstract
+    % matRad_PhotonCollapsedConeEngine: photon dose calculation with
+    %   collapsed cone convolution/superposition of a polyenergetic energy
+    %   deposition kernel (Ahnesjo 1989)
+    %
+    %   For each bixel the TERMA is computed on the dose grid voxels returned
+    %   by the ray tracer and transported with a set of collapsed cones whose
+    %   polar axis is tilted along the beam axis or the bixel's ray. The transport is performed
+    %   by the mex file matRad_collapsedConeMex or, if it is not compiled, by
+    %   the MATLAB implementation matRad_collapsedConeTransport. The absolute
+    %   dose is normalized to the analytical SVD pencil beam depth dose of the
+    %   machine at a reference depth in water.
+    %
+    %   Configurable properties (pln.propDoseCalc):
+    %
+    %   - kernelSettings: struct with the kernel and cone settings (fields that are not given keep their default):
+    %       database                database of monoenergetic energy deposition kernels (file or struct, default:
+    %                               water kernels computed with EGSnrc/EDKnrc), see matRad_getCollapsedConeKernel
+    %       numPolarAngles          number of polar cone bins (divisor of 48). Default: 12
+    %       numAzimuthalAngles      number of azimuthal cones per polar bin. Default: 8
+    %       numScatterExponentials  number of exponential terms of the scatter kernel (1 or 2). Default: 1
+    %       scatterFitRadius        largest radius [mm] included in the fit of the scatter kernel. Default: 200
+    %       tilt                    polar axis of the cones, 'beam' (beam axis, same transport lattice for all bixels
+    %                               of a beam) or 'ray' (ray of each bixel, which causes lattice aliasing in the summed
+    %                               dose). Default: 'beam'
+    %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
+    %     within max(geometricLateralCutOff, scatterCutOff) around each ray
+    %   - normalizationDepth: depth [mm] of the absolute dose normalization
+    %   - energySpectrum: photon energy spectrum, see matRad_FluenceSpectrum.create (spectrum object, struct with a type
+    %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e.
+    %     machine.data.energySpectrum
+    %   - useMex: use the compiled transport if available
+    %   - numThreads: number of OpenMP threads of the mex file (0 = default)
+    %   - hardeningCorrection: use the depth dependent effective attenuation mu0 / (1 + beta d) of the TERMA, with mu0
+    %     and beta fitted so that the broad field depth dose matches the machine data
+    %   - beamForward: forward dose with a single transport of the weighted TERMA of all bixels of a beam (only with
+    %     kernelSettings.tilt 'beam'); without the cut-offs this equals the dose influence matrix times the weights
+    %   - enableDijSampling: enable the lateral dij sampling
+    %   - dijSampling: sampling parameters, see matRad_sampleDij
+    %
+    %   The polyenergetic kernel is built from the kernel database and the
+    %   reference spectrum of the machine (TERMA weighted; the average over
+    %   the reference field, see matRad_FluenceSpectrum.getReferenceSpectrum)
+    %   and fitted per polar bin, with the smallest fitted radius at half the
+    %   smallest dose grid voxel size. The fit is cached by
+    %   matRad_getCollapsedConeKernel.
+    %
+    %   Limitations: the spectral hardening of the TERMA is approximated by a
+    %   depth dependent effective attenuation coefficient (no off-axis
+    %   softening, no spectral kernel) and the kernel is computed in water
+    %   and scaled with the relative electron density. For range uncertainty
+    %   scenarios, the radiological depth scaling is applied to the TERMA
+    %   calculation, whereas the kernel transport uses the unscaled relative
+    %   electron density cube.
+    %
+    % References
+    %   [1] Ahnesjo, Med. Phys. 16, 577 (1989)
+    %   [2] Bortfeld, Schlegel, Rhein, Med. Phys. 20, 311 (1993)
+    %
+    % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %
+    % Copyright 2026 the matRad development team.
+    %
+    % This file is part of the matRad project. It is subject to the license
+    % terms in the LICENSE file found in the top-level directory of this
+    % distribution and at https://github.com/e0404/matRad/LICENSE.md. No part
+    % of the matRad project, including this file, may be copied, modified,
+    % propagated, or distributed except according to the terms contained in the
+    % LICENSE file.
+    %
+    % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+    properties (Constant)
+        possibleRadiationModes = {'photons'} % radiation modes the engine can process
+        name = 'Collapsed Cone Convolution' % user readable name of the engine
+        shortName = 'CCC' % identifier used in pln.propDoseCalc.engine
+    end
+
+    properties (SetAccess = public, GetAccess = public)
+        kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
+        scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
+        normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
+        energySpectrum = [] % photon energy spectrum (see matRad_FluenceSpectrum.create), empty: machine.data.energySpectrum
+        useMex = true % use the compiled transport matRad_collapsedConeMex if available
+        numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
+        enableDijSampling = true % enable the lateral sampling of the dose influence matrix
+        dijSampling % struct with the dij sampling parameters, see matRad_sampleDij
+        randomSeed = 0 % seed of the random numbers used for the dij sampling
+        ignoreInvalidValues = false % do not raise an error for NaN, infinite or negative doses
+        hardeningCorrection = true % use the fitted depth dependent effective attenuation of the TERMA
+        beamForward = true % forward dose with one transport per beam (kernelSettings.tilt 'beam' only)
+    end
+
+    properties (SetAccess = protected, GetAccess = public)
+        kernel % fitted kernel (polar bins, A, a, B, b) used for the transport
+        kernelSpectrumInfo % TERMA weighting of the energy spectrum used to build the kernel
+        spectrumModel % photon fluence spectrum object (matRad_FluenceSpectrum) of the dose calculation
+        normalizationFactor % absolute dose normalization factor
+        penumbraFWHM % penumbra FWHM [mm] at the isocenter from the machine data
+        mexAvailable = false % true if the compiled transport is used
+        densityCubes % relative electron density cubes on the dose grid, one per CT scenario
+        localDirections % cone directions in the local frame with the polar axis along z
+        directionWeights % kernel weights and attenuation coefficients per component and direction
+        hardeningMu0 % surface attenuation coefficient [1/mm] of the effective TERMA attenuation
+        hardeningBeta = 0 % hardening coefficient [1/mm] of the effective TERMA attenuation
+    end
+
+    methods
+
+        function this = matRad_PhotonCollapsedConeEngine(pln)
+            % Constructor
+            %
+            % call:
+            %   engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln)
+            %
+            % input:
+            %   pln:    matRad plan meta information struct
+
+            if nargin < 1
+                pln = [];
+            end
+
+            this = this@DoseEngines.matRad_PencilBeamEngineAbstract(pln);
+        end
+
+        function setDefaults(this)
+            % Sets the default properties of the engine
+            setDefaults@DoseEngines.matRad_PencilBeamEngineAbstract(this);
+
+            this.kernelSettings = this.defaultKernelSettings();
+
+            this.dijSampling.relDoseThreshold = 0.01;
+            this.dijSampling.latCutOff = 20;
+            this.dijSampling.type = 'radius';
+            this.dijSampling.deltaRadDepth = 5;
+        end
+
+    end
+
+    methods (Access = protected)
+
+        function dij = initDoseCalc(this, ct, cst, stf)
+            % Initializes kernel, cone directions, density cubes, mex
+            % availability and the absolute dose normalization
+            matRad_cfg = MatRad_Config.instance();
+
+            if any(arrayfun(@(s) ischar(s.bixelWidth), stf))
+                matRad_cfg.dispError('Field based dose calculation is not supported by the %s engine.', this.name);
+            end
+            bixelWidth = unique([stf.bixelWidth]);
+            if numel(bixelWidth) > 1
+                matRad_cfg.dispError('Different bixel widths per beam are not supported!');
+            end
+
+            dij = initDoseCalc@DoseEngines.matRad_PencilBeamEngineAbstract(this, ct, cst, stf);
+
+            if isfield(this.machine.data, 'penumbraFWHMatIso')
+                this.penumbraFWHM = this.machine.data.penumbraFWHMatIso;
+            else
+                this.penumbraFWHM = 5;
+                matRad_cfg.dispWarning('Photon machine file does not contain penumbraFWHMatIso. Assuming %g mm.', this.penumbraFWHM);
+            end
+
+            this.validateKernelSettings();
+
+            if this.scatterCutOff < 50
+                matRad_cfg.dispWarning('Scatter cut-off of %g mm is small and truncates the scatter dose.', this.scatterCutOff);
+            end
+
+            this.effectiveLateralCutOff = max(this.geometricLateralCutOff, this.scatterCutOff) + bixelWidth / sqrt(2);
+
+            this.initKernel(dij.doseGrid);
+            [this.localDirections, this.directionWeights] = this.getConeDirections(this.kernel, this.kernelSettings.numAzimuthalAngles);
+
+            this.densityCubes = cell(1, numel(this.cubeWED));
+            for s = 1:numel(this.cubeWED)
+                rho = matRad_interp3(dij.ctGrid.x, dij.ctGrid.y, dij.ctGrid.z, cast(this.cubeWED{s}, this.precision), ...
+                                     dij.doseGrid.x, dij.doseGrid.y', dij.doseGrid.z, 'linear', 'nearest');
+                rho(~isfinite(rho) | rho < 0) = 0;
+                this.densityCubes{s} = cast(reshape(rho, dij.doseGrid.dimensions), this.precision);
+            end
+            if this.multScen.totNumRangeScen > 1
+                matRad_cfg.dispInfo(['Collapsed cone engine: range scenarios scale the radiological depth ' ...
+                                     'for TERMA calculation, while kernel transport uses unscaled densities.\n']);
+            end
+            this.mexAvailable = this.useMex && exist('matRad_collapsedConeMex', 'file') == 3;
+            if this.useMex && ~this.mexAvailable
+                matRad_cfg.dispWarning(['matRad_collapsedConeMex is not compiled, using the slower MATLAB implementation. ' ...
+                                        'Run matRad_compileCollapsedConeMex to compile it.']);
+            end
+
+            dz = min([dij.doseGrid.resolution.x dij.doseGrid.resolution.y dij.doseGrid.resolution.z]);
+            this.hardeningMu0 = this.machine.data.m;
+            this.hardeningBeta = 0;
+            if this.hardeningCorrection
+                [this.hardeningMu0, this.hardeningBeta] = this.fitHardening(this.kernel, this.machine, dz, this.normalizationDepth);
+                matRad_cfg.dispInfo('Collapsed cone effective attenuation mu0 = %g 1/mm, beta = %g 1/mm.\n', ...
+                                    this.hardeningMu0, this.hardeningBeta);
+            end
+            ddSvd = this.calcAnalyticalDepthDose(this.machine, this.normalizationDepth);
+            ddCcc = this.calcBroadFieldDepthDose(this.kernel, this.hardeningMu0, this.normalizationDepth, dz, this.hardeningBeta);
+            this.normalizationFactor = ddSvd / ddCcc;
+            matRad_cfg.dispInfo('Collapsed cone normalization factor %g at %g mm depth.\n', this.normalizationFactor, this.normalizationDepth);
+
+            if matRad_cfg.isOctave
+                rand('state', this.randomSeed); %#ok<RAND>
+            else
+                rng(this.randomSeed);
+            end
+        end
+
+        function validateKernelSettings(this)
+            % Completes kernelSettings with the defaults (e.g. after a partial
+            % assignment from pln.propDoseCalc.kernelSettings), warns about
+            % unknown fields and checks the settings used by the engine itself;
+            % the fit settings are checked by matRad_fitCollapsedConeKernel
+            matRad_cfg = MatRad_Config.instance();
+            defaults = this.defaultKernelSettings();
+            if ~isstruct(this.kernelSettings) || ~isscalar(this.kernelSettings)
+                matRad_cfg.dispError('kernelSettings must be a struct.');
+            end
+            unknown = setdiff(fieldnames(this.kernelSettings), fieldnames(defaults));
+            if ~isempty(unknown)
+                matRad_cfg.dispWarning('Ignoring unknown kernelSettings fields: %s.', strjoin(unknown', ', '));
+                this.kernelSettings = rmfield(this.kernelSettings, unknown);
+            end
+            names = fieldnames(defaults);
+            for i = 1:numel(names)
+                if ~isfield(this.kernelSettings, names{i}) || isempty(this.kernelSettings.(names{i}))
+                    this.kernelSettings.(names{i}) = defaults.(names{i});
+                end
+            end
+
+            settings = this.kernelSettings;
+            if ~ischar(settings.tilt) || ~any(strcmp(settings.tilt, {'beam', 'ray'}))
+                matRad_cfg.dispError('kernelSettings.tilt must be ''beam'' or ''ray''.');
+            end
+            n = settings.numAzimuthalAngles;
+            if ~(isscalar(n) && n >= 1 && n == fix(n))
+                matRad_cfg.dispError('kernelSettings.numAzimuthalAngles must be a positive integer.');
+            end
+        end
+
+        function initKernel(this, doseGrid)
+            % Builds the polyenergetic kernel from the kernel database and the
+            % energy spectrum, with the smallest fitted radius at half the
+            % smallest voxel size of the dose grid
+            matRad_cfg = MatRad_Config.instance();
+
+            [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
+            if isempty(this.spectrumModel)
+                matRad_cfg.dispError('%s', msg);
+            elseif strcmp(this.spectrumModel.component, 'primary')
+                matRad_cfg.dispWarning('%s', msg);
+            elseif ~isempty(msg)
+                matRad_cfg.dispInfo('%s\n', msg);
+            end
+            spectrum = this.spectrumModel.getReferenceSpectrum();
+
+            settings = this.kernelSettings;
+            fitSettings = struct('numPolarAngles', settings.numPolarAngles, ...
+                                 'minRadius', 0.5 * min([doseGrid.resolution.x doseGrid.resolution.y doseGrid.resolution.z]), ...
+                                 'numScatterExponentials', settings.numScatterExponentials, ...
+                                 'scatterFitRadius', settings.scatterFitRadius);
+            [this.kernel, this.kernelSpectrumInfo] = matRad_getCollapsedConeKernel(settings.database, spectrum, fitSettings);
+
+            info = this.kernelSpectrumInfo;
+            if info.termaBelowRange > 0.01 || info.termaAboveRange > 0.01
+                matRad_cfg.dispWarning(['%.1f %% / %.1f %% of the TERMA of the energy spectrum lie below / above the energy range ' ...
+                                        'of the kernel database (%g to %g MeV) and use the kernel of the closest energy.'], ...
+                                       100 * info.termaBelowRange, 100 * info.termaAboveRange, ...
+                                       info.kernelEnergies(1), info.kernelEnergies(end));
+            end
+        end
+
+        function ray = initRay(this, currBeam, j)
+            % Initializes the ray geometry and the tilted cone directions in
+            % dose grid array axes
+            ray = initRay@DoseEngines.matRad_PencilBeamEngineAbstract(this, currBeam, j);
+
+            rotT = double(currBeam.rotMat_system_T);
+            if strcmp(this.kernelSettings.tilt, 'beam')
+                rayDirWorld = [0 1 0] * rotT';
+            else
+                rayDirWorld = (double(ray.targetPoint_bev) - double(ray.sourcePoint_bev)) * rotT';
+            end
+            lateralWorld = [1 0 0] * rotT';
+            ray.cccDirections = this.tiltDirections(this.localDirections, rayDirWorld, lateralWorld);
+        end
+
+        function scenRay = extractSingleScenarioRay(this, ray, scenIdx)
+            % Extracts the ray of a single scenario and stores the CT
+            % scenario index
+            scenRay = extractSingleScenarioRay@DoseEngines.matRad_PencilBeamEngineAbstract(this, ray, scenIdx);
+            scenRay.ctScen = this.multScen.linearMask(this.multScen.scenNum(scenIdx), 1);
+        end
+
+        function bixel = computeBixel(this, currRay, k)
+            % Computes the collapsed cone dose of an individual bixel
+            %
+            % call:
+            %   bixel = this.computeBixel(currRay, k)
+
+            bixel = struct();
+
+            if this.calcDoseDirect
+                bixel.weight = currRay.weight(k);
+            end
+
+            if ~isfield(this.tmpMatrixContainers, 'physicalDose')
+                bixel.ix = [];
+                return
+            end
+
+            dose = this.calcBixelDose(currRay);
+
+            if this.enableDijSampling && ~this.calcDoseDirect
+                [bixel.ix, bixel.physicalDose] = matRad_sampleDij(currRay.ix, dose, currRay.radDepths, ...
+                                                                  currRay.radialDist_sq, this.dijSampling, currRay.bixelWidth);
+            else
+                bixel.ix = currRay.ix;
+                bixel.physicalDose = dose;
+            end
+            bixel.physicalDose = cast(bixel.physicalDose, this.precision);
+        end
+
+        function dij = calcDose(this, ct, cst, stf)
+            % Dose calculation. Forward calculations with the beam axis tilt
+            % transport the weighted TERMA of all bixels of a beam at once,
+            % all other calculations are performed bixel by bixel
+            if ~(this.calcDoseDirect && this.beamForward && strcmp(this.kernelSettings.tilt, 'beam'))
+                dij = calcDose@DoseEngines.matRad_PencilBeamEngineAbstract(this, ct, cst, stf);
+                return
+            end
+
+            matRad_cfg = MatRad_Config.instance();
+            dij = this.initDoseCalc(ct, cst, stf);
+            ct = matRad_getWorldAxes(ct);
+            for shiftScen = 1:this.multScen.totNumShiftScen
+                ixShiftScen = find(this.multScen.linearMask(:, 2) == shiftScen, 1);
+                scenStf = stf;
+                for k = 1:numel(scenStf)
+                    scenStf(k).isoCenter = cast(scenStf(k).isoCenter + this.multScen.isoShift(ixShiftScen, :), this.precision);
+                end
+                if this.multScen.totNumShiftScen > 1
+                    matRad_cfg.dispInfo('\tShift scenario %d of %d: \n', shiftScen, this.multScen.totNumShiftScen);
+                end
+                % the bixel weights are the same in every shift scenario
+                bixelCounter = 0;
+                for i = 1:dij.numOfBeams
+                    currBeam = this.initBeam(dij, ct, cst, scenStf, i);
+                    [dij, bixelCounter] = this.calcBeamForward(dij, currBeam, shiftScen, bixelCounter);
+                end
+            end
+        end
+
+        function [dij, bixelCounter] = calcBeamForward(this, dij, currBeam, shiftScen, bixelCounter)
+            % Accumulates the weighted TERMA of all bixels of a beam per
+            % scenario and transports it once
+            numVox = dij.doseGrid.numOfVoxels;
+            scenIdx = [];
+            acc = struct('terma', {}, 'mask', {}, 'boxLo', {}, 'boxHi', {}, 'ctScen', {});
+            dirs = [];
+            for j = 1:currBeam.numOfRays
+                currRay = this.initRay(currBeam, j);
+                dirs = currRay.cccDirections;
+                for ctScen = 1:this.multScen.numOfCtScen
+                    for rangeShiftScen = 1:this.multScen.totNumRangeScen
+                        fullScenIdx = this.multScen.sub2scenIx(ctScen, shiftScen, rangeShiftScen, 'position');
+                        if ~this.multScen.scenMask(fullScenIdx)
+                            continue
+                        end
+                        a = find(scenIdx == fullScenIdx, 1);
+                        if isempty(a)
+                            scenIdx(end + 1) = fullScenIdx; %#ok<AGROW>
+                            a = numel(scenIdx);
+                            acc(a).terma = zeros(numVox, 1, this.precision);
+                            acc(a).mask = false(numVox, 1);
+                            acc(a).boxLo = inf(1, 3);
+                            acc(a).boxHi = -inf(1, 3);
+                        end
+                        scenRay = this.extractSingleScenarioRay(currRay, fullScenIdx);
+                        acc(a).ctScen = scenRay.ctScen;
+                        terma = this.rayTerma(scenRay);
+                        acc(a).mask(scenRay.ix) = true;
+                        for k = 1:currRay.numOfBixels
+                            acc(a).terma(scenRay.ix) = acc(a).terma(scenRay.ix) + scenRay.weight(k) * terma;
+                        end
+                        if any(terma > 0)
+                            [lo, hi] = this.sourceBox(scenRay.ix, terma);
+                            acc(a).boxLo = min(acc(a).boxLo, lo);
+                            acc(a).boxHi = max(acc(a).boxHi, hi);
+                        end
+                    end
+                end
+                for k = 1:currRay.numOfBixels
+                    bixelCounter = bixelCounter + 1;
+                    dij.w(bixelCounter, 1) = currRay.weight(k);
+                end
+                this.progressUpdate(bixelCounter, dij.totalNumOfBixels);
+            end
+
+            dij.beamNum(currBeam.beamIndex) = currBeam.beamIndex;
+            dij.rayNum(currBeam.beamIndex) = currBeam.beamIndex;
+            dij.bixelNum(currBeam.beamIndex) = currBeam.beamIndex;
+            for a = 1:numel(scenIdx)
+                if ~isfinite(acc(a).boxLo(1))
+                    continue
+                end
+                sourceIx = find(acc(a).terma ~= 0);
+                outIx = find(acc(a).mask);
+                dose = this.transportOnBox(sourceIx, acc(a).terma(sourceIx), acc(a).boxLo, acc(a).boxHi, ...
+                                           acc(a).ctScen, dirs, outIx);
+                dij.physicalDose{scenIdx(a)}(outIx, currBeam.beamIndex) = dij.physicalDose{scenIdx(a)}(outIx, currBeam.beamIndex) + ...
+                    cast(dose, this.precision);
+            end
+        end
+
+        function dose = calcBixelDose(this, currRay)
+            % Computes TERMA, transports it on the sub-volume around the
+            % bixel and returns the dose on the ray voxels
+            terma = this.rayTerma(currRay);
+            if ~any(terma > 0)
+                dose = zeros(numel(currRay.ix), 1, this.precision);
+                return
+            end
+            [boxLo, boxHi] = this.sourceBox(currRay.ix, terma);
+            dose = this.transportOnBox(currRay.ix, terma, boxLo, boxHi, currRay.ctScen, currRay.cccDirections, currRay.ix);
+        end
+
+        function terma = rayTerma(this, currRay)
+            % TERMA of a bixel on the voxels of its ray
+            sigma = this.penumbraFWHM / sqrt(8 * log(2));
+            terma = this.calcTerma(currRay.SAD, this.hardeningMu0, sigma, currRay.bixelWidth, ...
+                                   this.machine.data.primaryFluence, currRay.rayPos_bev, currRay.radDepths, ...
+                                   currRay.geoDepths, currRay.isoLatDists, this.hardeningBeta);
+        end
+
+        function [boxLo, boxHi] = sourceBox(this, ix, terma)
+            % Sub-volume (array subscripts) extending scatterCutOff around
+            % the voxels with relevant TERMA
+            dims = this.doseGridDimensions();
+            res = [this.doseGrid.resolution.y this.doseGrid.resolution.x this.doseGrid.resolution.z];
+            isSource = terma > 1e-6 * max(terma);
+            [i1, i2, i3] = ind2sub(dims, ix(isSource));
+            sub = [i1(:) i2(:) i3(:)];
+            margin = ceil(this.scatterCutOff ./ res);
+            boxLo = max(min(sub, [], 1) - margin, 1);
+            boxHi = min(max(sub, [], 1) + margin, dims);
+        end
+
+        function dose = transportOnBox(this, sourceIx, terma, boxLo, boxHi, ctScen, dirs, outIx)
+            % Transports the TERMA given on sourceIx within the sub-volume
+            % [boxLo, boxHi] and returns the normalized dose on outIx
+            rho = this.densityCubes{ctScen};
+            dims = size(rho);
+            res = [this.doseGrid.resolution.y this.doseGrid.resolution.x this.doseGrid.resolution.z];
+            boxDims = boxHi - boxLo + 1;
+
+            [inSource, sourceLocal] = this.boxIndices(sourceIx, dims, boxLo, boxHi);
+            termaBox = zeros(boxDims, 'like', terma);
+            termaBox(sourceLocal) = terma(inSource);
+            rhoBox = rho(boxLo(1):boxHi(1), boxLo(2):boxHi(2), boxLo(3):boxHi(3));
+
+            doseBox = this.transport(termaBox, rhoBox, res, dirs, this.directionWeights, boxLo - 1);
+
+            [isOutInBox, outLocal] = this.boxIndices(outIx, dims, boxLo, boxHi);
+            dose = zeros(numel(outIx), 1, 'like', doseBox);
+            dose(isOutInBox) = this.normalizationFactor * doseBox(outLocal);
+
+            if ~this.ignoreInvalidValues && any(~isfinite(dose) | dose < 0)
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('Invalid numerical values in collapsed cone dose calculation.');
+            end
+        end
+
+        function dims = doseGridDimensions(this)
+            % Dimensions of the dose grid
+            dims = size(this.densityCubes{1});
+            dims(end + 1:3) = 1;
+        end
+
+        function dose = transport(this, terma, rho, voxelSize, dirs, w, origin)
+            % Dispatches the transport to the mex file or the MATLAB
+            % implementation
+            if this.mexAvailable
+                dose = matRad_collapsedConeMex(terma, rho, voxelSize, dirs, w.weights, w.att, origin, this.numThreads);
+            else
+                dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, w.weights, w.att, origin);
+            end
+        end
+
+    end
+
+    methods (Static)
+
+        function [available, msg] = isAvailable(pln, machine)
+            % see superclass for information
+
+            msg = [];
+            available = false;
+
+            if nargin < 2
+                machine = matRad_loadMachine(pln);
+            end
+
+            try
+                checkBasic = isfield(machine, 'meta') && isfield(machine, 'data');
+                checkModality = any(strcmp(DoseEngines.matRad_PhotonCollapsedConeEngine.possibleRadiationModes, machine.meta.radiationMode));
+                if ~(checkBasic && checkModality)
+                    return
+                end
+            catch
+                msg = 'Your machine file is invalid and does not contain the basic field (meta/data/radiationMode)!';
+                return
+            end
+
+            checkData = all(isfield(machine.data, {'betas', 'm', 'primaryFluence', 'kernel', 'kernelPos'}));
+            checkMeta = isfield(machine.meta, 'SAD');
+            if ~(checkData && checkMeta)
+                return
+            end
+
+            kernelDatabase = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
+            energySpectrum = [];
+            if isstruct(pln) && isfield(pln, 'propDoseCalc')
+                if isfield(pln.propDoseCalc, 'kernelSettings') && isfield(pln.propDoseCalc.kernelSettings, 'database') && ...
+                        ~isempty(pln.propDoseCalc.kernelSettings.database)
+                    kernelDatabase = pln.propDoseCalc.kernelSettings.database;
+                end
+                if isfield(pln.propDoseCalc, 'energySpectrum')
+                    energySpectrum = pln.propDoseCalc.energySpectrum;
+                end
+            end
+            if ischar(kernelDatabase) && exist(kernelDatabase, 'file') ~= 2
+                msg = sprintf('Collapsed cone kernel database %s not found!', kernelDatabase);
+                return
+            end
+            try
+                [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
+            catch err
+                spectrum = [];
+                spectrumMsg = sprintf('Invalid photon energy spectrum: %s', err.message);
+            end
+            if isempty(spectrum)
+                msg = spectrumMsg;
+                return
+            end
+
+            available = true;
+
+            msgs = {};
+            if ~isempty(spectrumMsg)
+                msgs{end + 1} = spectrumMsg;
+            end
+            if ~isfield(machine.data, 'penumbraFWHMatIso')
+                msgs{end + 1} = 'No penumbra given, generic value will be used!';
+            end
+            if exist('matRad_collapsedConeMex', 'file') ~= 3
+                msgs{end + 1} = 'matRad_collapsedConeMex not compiled, the slower MATLAB implementation will be used!';
+            end
+            if ~isempty(msgs)
+                msg = strjoin(msgs, ' ');
+            end
+        end
+
+        function [inBox, localIx] = boxIndices(ix, dims, boxLo, boxHi)
+            % Selects the linear grid indices ix inside the sub-volume
+            % [boxLo, boxHi] and returns their linear indices in it
+            [i1, i2, i3] = ind2sub(dims, ix(:));
+            sub = [i1 i2 i3];
+            inBox = all(sub >= repmat(boxLo, size(sub, 1), 1) & sub <= repmat(boxHi, size(sub, 1), 1), 2);
+            local = sub(inBox, :) - repmat(boxLo - 1, nnz(inBox), 1);
+            localIx = sub2ind(boxHi - boxLo + 1, local(:, 1), local(:, 2), local(:, 3));
+        end
+
+        function settings = defaultKernelSettings()
+            % Returns the default kernel and cone settings (kernelSettings)
+            settings = struct('database', DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase(), ...
+                              'numPolarAngles', 12, ...
+                              'numAzimuthalAngles', 8, ...
+                              'numScatterExponentials', 1, ...
+                              'scatterFitRadius', 200, ...
+                              'tilt', 'beam');
+        end
+
+        function fileName = defaultKernelDatabase()
+            % Returns the path of the default database of monoenergetic
+            % energy deposition kernels in water
+            matRad_cfg = MatRad_Config.instance();
+            fileName = fullfile(matRad_cfg.matRadSrcRoot, 'doseCalc', 'collapsedCone', 'matRad_collapsedConeKernelDatabase_water.mat');
+        end
+
+        function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
+            % Returns the photon spectrum object (matRad_FluenceSpectrum) of
+            % the given spectrum (see matRad_FluenceSpectrum.create) or else
+            % of machine.data.energySpectrum. Machines without spectrum use
+            % the generic Ali-Rogers spectrum of their nominal energy
+            % machine.data.energy (4 to 25 MV) with or without flattening
+            % filter (machine.data.hasFlatteningFilter, default true), see
+            % matRad_PhotonSpectrumAliRogers.fromNominalEnergy. Only photon spectra are accepted,
+            % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
+            % The engine has a single photon source, so the spectrum should
+            % hold all photons (component 'total'); a 'primary' spectrum is
+            % used with a message, since it lacks the softer head scatter,
+            % a 'headScatter' spectrum is rejected. An empty spectrum comes
+            % with the reason in msg.
+            source = [];
+            msg = '';
+            if ~isempty(energySpectrum)
+                if ischar(energySpectrum) && exist(energySpectrum, 'file') ~= 2
+                    spectrum = [];
+                    msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
+                    return
+                end
+                source = energySpectrum;
+            elseif isfield(machine.data, 'energySpectrum')
+                source = machine.data.energySpectrum;
+            elseif isfield(machine.data, 'energy')
+                hasFlatteningFilter = matRad_getFieldOrDefault(machine.data, 'hasFlatteningFilter', true);
+                try
+                    source = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(machine.data.energy, hasFlatteningFilter);
+                    filterNames = {'flattening filter free', 'flattened'};
+                    msg = sprintf('The machine contains no energy spectrum, the generic %g MV %s spectrum of Ali and Rogers is used.', ...
+                                  machine.data.energy, filterNames{1 + logical(hasFlatteningFilter)});
+                catch err
+                    msg = err.message;
+                end
+            end
+            if isempty(source)
+                spectrum = [];
+                msg = strtrim(sprintf('No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum! %s', msg));
+                return
+            end
+            spectrum = matRad_FluenceSpectrum.create(source);
+            if ~strcmp(spectrum.particle, 'photon')
+                msg = sprintf('The collapsed cone engine needs a photon spectrum, not a %s spectrum!', spectrum.particle);
+                spectrum = [];
+            elseif strcmp(spectrum.component, 'headScatter')
+                msg = 'The collapsed cone engine needs the spectrum of all photons (component ''total''), not of the head scatter only!';
+                spectrum = [];
+            elseif strcmp(spectrum.component, 'primary')
+                msg = strtrim(sprintf(['%s The energy spectrum holds the primary photons only (component ''primary''): without the softer ' ...
+                                       'head scatter the kernel is slightly too hard.'], msg));
+            end
+        end
+
+        function [dirs, weights] = getConeDirections(kernel, numAzimuthalAngles)
+            % Returns the cone directions in the local frame (polar axis
+            % along z) and the weights and attenuation coefficients of all
+            % kernel components per direction (components x directions)
+            [theta, phi] = ndgrid(kernel.polarAngles, ((1:numAzimuthalAngles) - 0.5) * 360 / numAzimuthalAngles);
+            dirs = [sind(theta(:))' .* cosd(phi(:))'; sind(theta(:))' .* sind(phi(:))'; cosd(theta(:))'];
+            weights.weights = repmat([kernel.A; kernel.B], 1, numAzimuthalAngles) / numAzimuthalAngles;
+            weights.att = repmat([kernel.a; kernel.b], 1, numAzimuthalAngles);
+        end
+
+        function dirs = tiltDirections(localDirs, axisWorld, lateralWorld)
+            % Rotates local cone directions so that the polar axis is along
+            % axisWorld and converts them to dose grid array axes (y, x, z)
+            u = axisWorld(:) / norm(axisWorld);
+            e1 = lateralWorld(:) - dot(lateralWorld(:), u) * u;
+            e1 = e1 / norm(e1);
+            e2 = cross(u, e1);
+            dirsWorld = [e1 e2 u] * localDirs;
+            dirs = dirsWorld([2 1 3], :);
+        end
+
+        function terma = calcTerma(SAD, mu, sigma, bixelWidth, primaryFluence, rayPos, radDepths, geoDists, isoLatDists, beta)
+            % Computes the TERMA of a bixel
+            %
+            % call:
+            %   terma = calcTerma(SAD, mu, sigma, bixelWidth, primaryFluence, rayPos, radDepths, geoDists, isoLatDists)
+            %   terma = calcTerma(SAD, mu, sigma, bixelWidth, primaryFluence, rayPos, radDepths, geoDists, isoLatDists, beta)
+            %
+            % input:
+            %   SAD:            source to axis distance [mm]
+            %   mu:             effective attenuation coefficient [1/mm]
+            %   sigma:          penumbra sigma at the isocenter [mm]
+            %   bixelWidth:     bixel width at the isocenter [mm]
+            %   primaryFluence: radial primary fluence profile [r, value]
+            %   rayPos:         ray position in beam's eye view [mm]
+            %   radDepths:      radiological depths [mm]
+            %   geoDists:       distances from the source [mm]
+            %   isoLatDists:    lateral distances to the ray at the
+            %                   isocenter plane (x, z) [mm]
+            %   beta:           (optional) hardening coefficient [1/mm] of
+            %                   the attenuation mu / (1 + beta d). Default: 0
+            %
+            % output:
+            %   terma:          TERMA per unit bixel weight
+
+            edge = @(u) 0.5 * (erf((u + bixelWidth / 2) / (sqrt(2) * sigma)) - erf((u - bixelWidth / 2) / (sqrt(2) * sigma)));
+            psiLat = edge(isoLatDists(:, 1)) .* edge(isoLatDists(:, 2));
+
+            r = sqrt((rayPos(1) + isoLatDists(:, 1)).^2 + (rayPos(3) + isoLatDists(:, 2)).^2);
+            psiLat = psiLat .* interp1(primaryFluence(:, 1), primaryFluence(:, 2), r, 'linear', 0);
+
+            if nargin < 10
+                beta = 0;
+            end
+            terma = psiLat .* (SAD ./ geoDists(:)).^2 .* DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(mu, beta, radDepths(:));
+            terma(~isfinite(terma)) = 0;
+        end
+
+        function dd = calcAnalyticalDepthDose(machine, depths, convResolution)
+            % Analytical broad field central axis depth dose of the SVD
+            % pencil beam machine data (without inverse square), using the
+            % kernels of the SSD closest to the SAD. The kernels are
+            % integrated on the same discrete grid as in the SVD pencil beam
+            % engine, which resolves their central peaks.
+            if nargin < 3
+                convResolution = 0.5;
+            end
+            [~, ssdIx] = min(abs([machine.data.kernel.SSD] - machine.meta.SAD));
+            kernelPos = machine.data.kernelPos(:);
+            limit = ceil(kernelPos(end) / convResolution);
+            [x, z] = meshgrid((-limit:limit - 1) * convResolution);
+            r = sqrt(x(:).^2 + z(:).^2);
+            scale = convResolution^2;
+            if ~isfield(machine, 'version') || machine.version < 2
+                scale = 4 * scale;
+            end
+            betas = machine.data.betas;
+            m = machine.data.m;
+            dd = zeros(size(depths));
+            for i = 1:numel(betas)
+                k = machine.data.kernel(ssdIx).(sprintf('kernel%d', i));
+                kernelIntegral = scale * sum(interp1(kernelPos, k(:), r, 'linear', 0));
+                dd = dd + kernelIntegral * betas(i) / (betas(i) - m) * (exp(-m * depths) - exp(-betas(i) * depths));
+            end
+        end
+
+        function factor = termaDepthFactor(mu, beta, depths)
+            % TERMA per unit primary fluence in water as a function of the
+            % radiological depth for the attenuation mu / (1 + beta d)
+            if beta > 0
+                factor = mu ./ (1 + beta * depths) .* (1 + beta * depths).^(-mu / beta);
+            else
+                factor = mu * exp(-mu * depths);
+            end
+        end
+
+        function [mu0, beta] = fitHardening(kernel, machine, dz, refDepth)
+            % Fits mu0 and beta of the effective attenuation
+            % mu0 / (1 + beta d) so that the collapsed cone broad field depth
+            % dose matches the analytical SVD pencil beam depth dose of the
+            % machine between 10 and 300 mm (normalized at refDepth)
+            depths = (10:dz:300)';
+            reference = DoseEngines.matRad_PhotonCollapsedConeEngine.calcAnalyticalDepthDose(machine, [depths; refDepth]);
+            reference = reference / reference(end);
+            m = machine.data.m;
+            cost = @(mu, b) DoseEngines.matRad_PhotonCollapsedConeEngine.hardeningCost(kernel, mu, b, [depths; refDepth], dz, reference);
+            betaGrid = [0 logspace(-5, -2, 16)];
+            costGrid = zeros(size(betaGrid));
+            for i = 1:numel(betaGrid)
+                [~, costGrid(i)] = DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardeningMu0(cost, m, betaGrid(i));
+            end
+            [~, iBest] = min(costGrid);
+            lo = betaGrid(max(iBest - 1, 1));
+            hi = betaGrid(min(iBest + 1, numel(betaGrid)));
+            beta = fminbnd(@(b) DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardeningMu0Cost(cost, m, b), lo, hi, optimset('TolX', 1e-7, 'Display', 'off'));
+            mu0 = DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardeningMu0(cost, m, beta);
+        end
+
+        function [mu0, c] = fitHardeningMu0(cost, m, beta)
+            % Optimal mu0 for a given hardening coefficient
+            [logMu, c] = fminbnd(@(l) cost(m * exp(l), beta), log(0.5), log(2), optimset('TolX', 1e-8, 'Display', 'off'));
+            mu0 = m * exp(logMu);
+        end
+
+        function c = fitHardeningMu0Cost(cost, m, beta)
+            % Cost of the optimal mu0 for a given hardening coefficient
+            [~, c] = DoseEngines.matRad_PhotonCollapsedConeEngine.fitHardeningMu0(cost, m, beta);
+        end
+
+        function cost = hardeningCost(kernel, mu, beta, depths, dz, reference)
+            % Relative squared deviation of the normalized broad field
+            % depth dose from the reference (last depth = normalization)
+            dd = DoseEngines.matRad_PhotonCollapsedConeEngine.calcBroadFieldDepthDose(kernel, mu, depths, dz, beta);
+            dd = dd / dd(end);
+            cost = sum(((dd(1:end - 1) - reference(1:end - 1)) ./ reference(1:end - 1)).^2);
+        end
+
+        function dd = calcBroadFieldDepthDose(kernel, mu, depths, dz, beta)
+            % Collapsed cone broad field central axis depth dose in water
+            % (without inverse square), computed with the recursion of the
+            % transport on a one dimensional depth grid
+            if nargin < 5
+                beta = 0;
+            end
+            numVox = ceil((max(depths) + 300) / dz);
+            z = ((1:numVox) - 0.5) * dz;
+            terma = DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(mu, beta, z(:));
+            dirs = [cosd(kernel.polarAngles); sind(kernel.polarAngles); zeros(1, kernel.numPolarAngles)];
+            weights = [kernel.A; kernel.B];
+            att = [kernel.a; kernel.b];
+            steps = dz ./ abs(dirs(1, :));
+            dose = zeros(numVox, 1);
+            for forward = [true false]
+                sel = (dirs(1, :) > 0) == forward;
+                if ~any(sel)
+                    continue
+                end
+                w = weights(:, sel);
+                x = att(:, sel) .* repmat(steps(sel), size(att, 1), 1);
+                oneMinusE = -expm1(-x);
+                g = oneMinusE ./ x;
+                flow = zeros(size(w));
+                if forward
+                    order = 1:numVox;
+                else
+                    order = numVox:-1:1;
+                end
+                for i = order
+                    source = terma(i) * w;
+                    dose(i) = dose(i) + sum(sum(flow .* g + source .* (1 - g)));
+                    flow = flow .* (1 - oneMinusE) + source .* oneMinusE;
+                end
+            end
+            dd = interp1(z, dose, depths, 'linear');
+        end
+
+    end
+end
