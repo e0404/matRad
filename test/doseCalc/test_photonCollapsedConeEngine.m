@@ -58,9 +58,7 @@ assertElementsAlmostEqual(a.energy, b.energy, 'relative', 1e-12);
 assertElementsAlmostEqual(a.fluence, b.fluence, 'relative', 1e-12);
 
 function machine = helper_removeSpectrum(machine)
-if isfield(machine.data, 'energySpectrum')
-    machine.data = rmfield(machine.data, 'energySpectrum');
-end
+machine.data = rmfield(machine.data, intersect(fieldnames(machine.data), {'energySpectrum', 'spectra'}));
 
 function test_getCCCEngineFromPln
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
@@ -291,13 +289,16 @@ preset.c3 = -1;
 assertEqual(returned.c3, -1);
 
 % the engine needs all photons: a primary spectrum is used with a message,
-% a head scatter spectrum is rejected
+% extra-focal and contamination spectra are rejected
 [spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(setfield(given, 'component', 'primary'), machine); %#ok<SFLD>
 assertEqual(spectrum.component, 'primary');
 assertFalse(isempty(strfind(msg, 'primary photons only')));
-[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(setfield(given, 'component', 'headScatter'), machine); %#ok<SFLD>
+[spectrum, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(setfield(given, 'component', 'extraFocal'), machine); %#ok<SFLD>
 assertTrue(isempty(spectrum));
-assertFalse(isempty(strfind(msg, 'head scatter only')));
+assertFalse(isempty(strfind(msg, 'extraFocal')));
+% the spectra of the machine are stored in machine.data.spectra
+machine.data.spectra.total = given;
+helper_assertSameSpectrum(DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum([], machine), matRad_FluenceSpectrumHistogram(given));
 
 % energies outside 4 to 25 MV need a spectrum
 machine = helper_removeSpectrum(machine);
@@ -351,6 +352,71 @@ assertFalse(isequal(reference.fluence, softened.getBinnedSpectrum(0).fluence));
 pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spectrum');
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
+
+function test_sourceModelOfMachine
+% the Generic machine has a Tacke model: the bixel edges are blurred by the
+% focal spot projected through the collimator, the TERMA follows its
+% fluence in the isocenter plane and the kernel uses its spectrum
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+machine = matRad_loadMachine(pln);
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+model = engine.activeSourceModel;
+assertTrue(isa(model, 'matRad_VirtualSourceModelTacke'));
+assertTrue(isempty(model.inferredProperties));
+SAD = machine.meta.SAD;
+SCD = machine.meta.SCD;
+assertElementsAlmostEqual(engine.penumbraFWHM, model.focalSpotFWHM * (SAD - SCD) / SCD, 'relative', 1e-12);
+r = engine.fluenceProfile(:, 1);
+assertElementsAlmostEqual(engine.fluenceProfile(:, 2), model.getFluence(r, SAD), 'relative', 1e-12);
+assertTrue(r(end) >= model.fluenceRadius(end) * SAD / model.fluencePlaneDistance);
+reference = model.getSpectrum().getReferenceSpectrum();
+assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, reference.fluence, 'relative', 1e-12);
+assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.supportedSourceModels, {'tacke'});
+
+% unknown source model types are rejected, a model struct is accepted
+pln.propDoseCalc.sourceModel = 'noSuchModel';
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
+[available, msg] = DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln);
+assertFalse(available);
+assertFalse(isempty(strfind(msg, 'noSuchModel')));
+pln.propDoseCalc.sourceModel = struct('type', 'tacke', 'focalSpotFWHM', [1 3]);
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+assertElementsAlmostEqual(engine.penumbraFWHM, [1 3] * (SAD - SCD) / SCD, 'relative', 1e-12);
+assertEqual(engine.activeSourceModel.inferredProperties, {'fluence', 'fluencePlaneDistance', 'fluenceRadius'});
+
+function test_sourceModelInferredFromPencilBeamData
+% a Tacke model without parameters is inferred from the pencil beam data:
+% it reproduces their primary fluence and penumbra
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+machine = matRad_loadMachine(pln);
+pln.propDoseCalc.sourceModel = struct('type', 'tacke');
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+assertEqual(sort(engine.activeSourceModel.inferredProperties), sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius'}));
+assertElementsAlmostEqual(engine.penumbraFWHM, machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
+profile = machine.data.primaryFluence;
+assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluenceProfile(:, 2), profile(:, 1)), profile(:, 2), 'absolute', 1e-14);
+r = linspace(0, profile(end, 1), 777)';
+assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluenceProfile(:, 2), r), ...
+                          interp1(profile(:, 1), profile(:, 2), r), 'absolute', 1e-12);
+helper_assertSameSpectrum(engine.spectrumModel, matRad_FluenceSpectrum.create(machine.data.spectra.total));
+
+function test_terma
+% the bixel edges can have different penumbrae in x and z
+isoLatDists = [0 0; 6 0; 0 6; 6 6];
+fluence = [0 1; 500 1];
+radDepths = zeros(4, 1);
+geoDists = 1000 * ones(4, 1);
+terma = DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, [1 4], 12, fluence, [0 0 0], radDepths, geoDists, isoLatDists);
+edge = @(u, s) 0.5 * (erf((u + 6) / (sqrt(2) * s)) - erf((u - 6) / (sqrt(2) * s)));
+assertElementsAlmostEqual(terma, 0.005 * edge(isoLatDists(:, 1), 1) .* edge(isoLatDists(:, 2), 4), 'relative', 1e-12);
+assertElementsAlmostEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, 2, 12, fluence, [0 0 0], radDepths, ...
+                                                                                 geoDists, isoLatDists), ...
+                          DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, [2 2], 12, fluence, [0 0 0], radDepths, ...
+                                                                                 geoDists, isoLatDists), 'relative', 1e-14);
 
 function test_invalidKernelSettings
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);

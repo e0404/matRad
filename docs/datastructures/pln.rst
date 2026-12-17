@@ -142,6 +142,10 @@ The following properties of the pln struct can additionally be adjusted. If they
 
     Specifies the ssd density threshold. Default: *0.05* rel.
 
+**pln.propDoseCalc.sourceModel**
+
+    Virtual source model of the photon beam for the engines that use one (collapsed cone and ompMC, see :ref:`photon_source_models`): a model type such as ``'tacke'``, a model struct with the field ``type`` or a :class:`matRad_VirtualSourceModel` object. Default: empty, i.e. the first type of the engine's ``supportedSourceModels`` that the machine contains in ``machine.data.sourceModels``, else inferred from the pencil beam data.
+
 The following fields configure the collapsed cone engine (``pln.propDoseCalc.engine = 'CCC'``, :class:`DoseEngines.matRad_PhotonCollapsedConeEngine`):
 
 **pln.propDoseCalc.kernelSettings**
@@ -169,7 +173,7 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
 
 **pln.propDoseCalc.energySpectrum**
 
-    Photon energy spectrum whose reference spectrum (average over the reference field) is used to combine the kernels: a photon spectrum object (:class:`matRad_FluenceSpectrum`), a struct as described for ``machine.data.energySpectrum`` in the photon base data, or an EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum use the generic Ali-Rogers spectrum of their nominal energy (4 to 25 MV, with or without flattening filter according to ``machine.data.hasFlatteningFilter``), see :ref:`photon_energy_spectra`.
+    Photon energy spectrum whose reference spectrum (average over the reference field) is used to combine the kernels: a photon spectrum object (:class:`matRad_FluenceSpectrum`), a struct as described for ``machine.data.spectra`` in the photon base data, or an EGSnrc spectrum file. Default: empty, i.e. the spectrum of the source model (``machine.data.spectra.total`` for ``photons_Generic.mat``). Machines without spectrum use the generic Ali-Rogers spectrum of their nominal energy (4 to 25 MV, with or without flattening filter according to ``machine.data.hasFlatteningFilter``), see :ref:`photon_energy_spectra`.
 
 **pln.propDoseCalc.beamForward**
 

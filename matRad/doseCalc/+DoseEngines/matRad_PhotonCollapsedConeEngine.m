@@ -26,9 +26,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
     %     within max(geometricLateralCutOff, scatterCutOff) around each ray
     %   - normalizationDepth: depth [mm] of the absolute dose normalization
+    %   - sourceModel: virtual source model of the beam (see matRad_VirtualSourceModel.select): a model type of
+    %     supportedSourceModels, a model struct or object. Default: empty, i.e. the Tacke model of the machine
+    %     (machine.data.sourceModels.tacke), inferred from the pencil beam data if the machine has none
     %   - energySpectrum: photon energy spectrum, see matRad_FluenceSpectrum.create (spectrum object, struct with a type
-    %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e.
-    %     machine.data.energySpectrum
+    %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e. the
+    %     spectrum of the source model
     %   - useMex: use the compiled transport if available
     %   - numThreads: number of OpenMP threads of the mex file (0 = default)
     %   - hardeningCorrection: use the depth dependent effective attenuation mu0 / (1 + beta d) of the TERMA, with mu0
@@ -38,8 +41,16 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - enableDijSampling: enable the lateral dij sampling
     %   - dijSampling: sampling parameters, see matRad_sampleDij
     %
+    %   The beam is taken from the virtual source model: the TERMA follows
+    %   its fluence in the isocenter plane (blurred by the focal spot), each
+    %   bixel edge is blurred by the focal spot projected through the
+    %   collimator at machine.meta.SCD, and the kernel uses its spectrum. The
+    %   electron contamination and the output correction of a model are not
+    %   applied. A Tacke model inferred from a machine without source model
+    %   reproduces the primary fluence and penumbra of the pencil beam data.
+    %
     %   The polyenergetic kernel is built from the kernel database and the
-    %   reference spectrum of the machine (TERMA weighted; the average over
+    %   reference spectrum of the source model (TERMA weighted; the average over
     %   the reference field, see matRad_FluenceSpectrum.getReferenceSpectrum)
     %   and fitted per polar bin, with the smallest fitted radius at half the
     %   smallest dose grid voxel size. The fit is cached by
@@ -74,13 +85,15 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         possibleRadiationModes = {'photons'} % radiation modes the engine can process
         name = 'Collapsed Cone Convolution' % user readable name of the engine
         shortName = 'CCC' % identifier used in pln.propDoseCalc.engine
+        supportedSourceModels = {'tacke'} % virtual source model types the engine can use, in the order of preference
     end
 
     properties (SetAccess = public, GetAccess = public)
         kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
         scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
         normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
-        energySpectrum = [] % photon energy spectrum (see matRad_FluenceSpectrum.create), empty: machine.data.energySpectrum
+        sourceModel = [] % virtual source model (type, struct or object), empty: the first supported model of the machine
+        energySpectrum = [] % photon energy spectrum (see matRad_FluenceSpectrum.create), empty: the spectrum of the source model
         useMex = true % use the compiled transport matRad_collapsedConeMex if available
         numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
         enableDijSampling = true % enable the lateral sampling of the dose influence matrix
@@ -91,12 +104,18 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         beamForward = true % forward dose with one transport per beam (kernelSettings.tilt 'beam' only)
     end
 
+    properties (Constant, Access = protected)
+        fluenceProfileSpacing = 1 % spacing [mm] of the fluence profile in the isocenter plane
+    end
+
     properties (SetAccess = protected, GetAccess = public)
         kernel % fitted kernel (polar bins, A, a, B, b) used for the transport
         kernelSpectrumInfo % TERMA weighting of the energy spectrum used to build the kernel
         spectrumModel % photon fluence spectrum object (matRad_FluenceSpectrum) of the dose calculation
         normalizationFactor % absolute dose normalization factor
-        penumbraFWHM % penumbra FWHM [mm] at the isocenter from the machine data
+        activeSourceModel % virtual source model object (matRad_VirtualSourceModel) of the dose calculation
+        penumbraFWHM % geometric penumbra FWHM [mm] of the bixel edges at the isocenter, [x z] in beam's eye view
+        fluenceProfile % relative primary photon fluence [r, value] in the isocenter plane, r [mm]
         mexAvailable = false % true if the compiled transport is used
         densityCubes % relative electron density cubes on the dose grid, one per CT scenario
         localDirections % cone directions in the local frame with the polar axis along z
@@ -154,12 +173,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
 
             dij = initDoseCalc@DoseEngines.matRad_PencilBeamEngineAbstract(this, ct, cst, stf);
 
-            if isfield(this.machine.data, 'penumbraFWHMatIso')
-                this.penumbraFWHM = this.machine.data.penumbraFWHMatIso;
-            else
-                this.penumbraFWHM = 5;
-                matRad_cfg.dispWarning('Photon machine file does not contain penumbraFWHMatIso. Assuming %g mm.', this.penumbraFWHM);
-            end
+            this.initSourceModel();
 
             this.validateKernelSettings();
 
@@ -209,6 +223,25 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             end
         end
 
+        function initSourceModel(this)
+            % Selects the virtual source model and derives the penumbra and
+            % the fluence profile in the isocenter plane from it
+            matRad_cfg = MatRad_Config.instance();
+            [this.activeSourceModel, msg] = matRad_VirtualSourceModel.select(this.machine, this.sourceModel, this.supportedSourceModels, this.name);
+            if ~isempty(msg)
+                matRad_cfg.dispInfo('%s\n', msg);
+            end
+            model = this.activeSourceModel;
+            SAD = this.machine.meta.SAD;
+            this.penumbraFWHM = model.getProjectedFocalSpotFWHM(this.machine.meta.SCD, SAD);
+            % the profile keeps the projected knots of the table, so that a
+            % table in the isocenter plane is reproduced exactly
+            projected = model.fluenceRadius * SAD / model.fluencePlaneDistance;
+            sigmaIso = mean(model.focalSpotFWHM) / sqrt(8 * log(2)) * abs(SAD - model.fluencePlaneDistance) / model.fluencePlaneDistance;
+            radii = unique([projected 0:this.fluenceProfileSpacing:projected(end) + 5 * sigmaIso]);
+            this.fluenceProfile = [radii(:) model.getFluence(radii(:), SAD)];
+        end
+
         function validateKernelSettings(this)
             % Completes kernelSettings with the defaults (e.g. after a partial
             % assignment from pln.propDoseCalc.kernelSettings), warns about
@@ -247,7 +280,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % smallest voxel size of the dose grid
             matRad_cfg = MatRad_Config.instance();
 
-            [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
+            spectrumSource = this.energySpectrum;
+            if isempty(spectrumSource)
+                spectrumSource = this.activeSourceModel.getSpectrum();
+            end
+            [this.spectrumModel, msg] = this.getEnergySpectrum(spectrumSource, this.machine);
             if isempty(this.spectrumModel)
                 matRad_cfg.dispError('%s', msg);
             elseif strcmp(this.spectrumModel.component, 'primary')
@@ -432,7 +469,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % TERMA of a bixel on the voxels of its ray
             sigma = this.penumbraFWHM / sqrt(8 * log(2));
             terma = this.calcTerma(currRay.SAD, this.hardeningMu0, sigma, currRay.bixelWidth, ...
-                                   this.machine.data.primaryFluence, currRay.rayPos_bev, currRay.radDepths, ...
+                                   this.fluenceProfile, currRay.rayPos_bev, currRay.radDepths, ...
                                    currRay.geoDepths, currRay.isoLatDists, this.hardeningBeta);
         end
 
@@ -515,15 +552,17 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 return
             end
 
-            checkData = all(isfield(machine.data, {'betas', 'm', 'primaryFluence', 'kernel', 'kernelPos'}));
-            checkMeta = isfield(machine.meta, 'SAD');
+            checkData = all(isfield(machine.data, {'betas', 'm', 'kernel', 'kernelPos'}));
+            checkMeta = all(isfield(machine.meta, {'SAD', 'SCD'}));
             if ~(checkData && checkMeta)
                 return
             end
 
             kernelDatabase = DoseEngines.matRad_PhotonCollapsedConeEngine.defaultKernelDatabase();
             energySpectrum = [];
+            sourceModel = [];
             if isstruct(pln) && isfield(pln, 'propDoseCalc')
+                sourceModel = matRad_getFieldOrDefault(pln.propDoseCalc, 'sourceModel', []);
                 if isfield(pln.propDoseCalc, 'kernelSettings') && isfield(pln.propDoseCalc.kernelSettings, 'database') && ...
                         ~isempty(pln.propDoseCalc.kernelSettings.database)
                     kernelDatabase = pln.propDoseCalc.kernelSettings.database;
@@ -537,10 +576,16 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 return
             end
             try
+                [model, modelMsg] = matRad_VirtualSourceModel.select(machine, sourceModel, ...
+                                                                     DoseEngines.matRad_PhotonCollapsedConeEngine.supportedSourceModels, ...
+                                                                     DoseEngines.matRad_PhotonCollapsedConeEngine.name);
+                if isempty(energySpectrum)
+                    energySpectrum = model.getSpectrum();
+                end
                 [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
             catch err
                 spectrum = [];
-                spectrumMsg = sprintf('Invalid photon energy spectrum: %s', err.message);
+                spectrumMsg = sprintf('Invalid photon source model or energy spectrum: %s', err.message);
             end
             if isempty(spectrum)
                 msg = spectrumMsg;
@@ -550,11 +595,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             available = true;
 
             msgs = {};
+            if ~isempty(modelMsg)
+                msgs{end + 1} = modelMsg;
+            end
             if ~isempty(spectrumMsg)
                 msgs{end + 1} = spectrumMsg;
-            end
-            if ~isfield(machine.data, 'penumbraFWHMatIso')
-                msgs{end + 1} = 'No penumbra given, generic value will be used!';
             end
             if exist('matRad_collapsedConeMex', 'file') ~= 3
                 msgs{end + 1} = 'matRad_collapsedConeMex not compiled, the slower MATLAB implementation will be used!';
@@ -594,50 +639,37 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
             % Returns the photon spectrum object (matRad_FluenceSpectrum) of
             % the given spectrum (see matRad_FluenceSpectrum.create) or else
-            % of machine.data.energySpectrum. Machines without spectrum use
-            % the generic Ali-Rogers spectrum of their nominal energy
-            % machine.data.energy (4 to 25 MV) with or without flattening
-            % filter (machine.data.hasFlatteningFilter, default true), see
-            % matRad_PhotonSpectrumAliRogers.fromNominalEnergy. Only photon spectra are accepted,
-            % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
-            % The engine has a single photon source, so the spectrum should
-            % hold all photons (component 'total'); a 'primary' spectrum is
-            % used with a message, since it lacks the softer head scatter,
-            % a 'headScatter' spectrum is rejected. An empty spectrum comes
-            % with the reason in msg.
-            source = [];
-            msg = '';
+            % of the spectrum 'total' of the machine (see
+            % matRad_FluenceSpectrum.fromMachine: machine.data.spectra.total,
+            % machine.data.energySpectrum or the generic Ali-Rogers spectrum
+            % of the nominal energy machine.data.energy). Only photon spectra
+            % are accepted, defined in any plane (e.g. 'preCollimator' or
+            % 'phantomSurface'). The engine has a single photon source, so
+            % the spectrum should hold all photons (component 'total'); a
+            % 'primary' spectrum is used with a message, since it lacks the
+            % softer head scatter, 'extraFocal' and 'contamination' spectra
+            % are rejected. An empty spectrum comes with the reason in msg.
             if ~isempty(energySpectrum)
                 if ischar(energySpectrum) && exist(energySpectrum, 'file') ~= 2
                     spectrum = [];
                     msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
                     return
                 end
-                source = energySpectrum;
-            elseif isfield(machine.data, 'energySpectrum')
-                source = machine.data.energySpectrum;
-            elseif isfield(machine.data, 'energy')
-                hasFlatteningFilter = matRad_getFieldOrDefault(machine.data, 'hasFlatteningFilter', true);
-                try
-                    source = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(machine.data.energy, hasFlatteningFilter);
-                    filterNames = {'flattening filter free', 'flattened'};
-                    msg = sprintf('The machine contains no energy spectrum, the generic %g MV %s spectrum of Ali and Rogers is used.', ...
-                                  machine.data.energy, filterNames{1 + logical(hasFlatteningFilter)});
-                catch err
-                    msg = err.message;
-                end
+                spectrum = matRad_FluenceSpectrum.create(energySpectrum);
+                msg = '';
+            else
+                [spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine, 'total');
             end
-            if isempty(source)
-                spectrum = [];
-                msg = strtrim(sprintf('No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum! %s', msg));
+            if isempty(spectrum)
+                msg = strtrim(sprintf('No photon energy spectrum given in machine.data.spectra.total or pln.propDoseCalc.energySpectrum! %s', msg));
                 return
             end
-            spectrum = matRad_FluenceSpectrum.create(source);
             if ~strcmp(spectrum.particle, 'photon')
                 msg = sprintf('The collapsed cone engine needs a photon spectrum, not a %s spectrum!', spectrum.particle);
                 spectrum = [];
-            elseif strcmp(spectrum.component, 'headScatter')
-                msg = 'The collapsed cone engine needs the spectrum of all photons (component ''total''), not of the head scatter only!';
+            elseif any(strcmp(spectrum.component, {'extraFocal', 'contamination'}))
+                msg = sprintf(['The collapsed cone engine needs the spectrum of all photons (component ''total''), not of the ' ...
+                               'component ''%s'' only!'], spectrum.component);
                 spectrum = [];
             elseif strcmp(spectrum.component, 'primary')
                 msg = strtrim(sprintf(['%s The energy spectrum holds the primary photons only (component ''primary''): without the softer ' ...
@@ -676,9 +708,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % input:
             %   SAD:            source to axis distance [mm]
             %   mu:             effective attenuation coefficient [1/mm]
-            %   sigma:          penumbra sigma at the isocenter [mm]
+            %   sigma:          penumbra sigma at the isocenter [mm], scalar or
+            %                   [x z] in beam's eye view
             %   bixelWidth:     bixel width at the isocenter [mm]
-            %   primaryFluence: radial primary fluence profile [r, value]
+            %   primaryFluence: radial primary fluence profile [r, value] in
+            %                   the isocenter plane
             %   rayPos:         ray position in beam's eye view [mm]
             %   radDepths:      radiological depths [mm]
             %   geoDists:       distances from the source [mm]
@@ -690,8 +724,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % output:
             %   terma:          TERMA per unit bixel weight
 
-            edge = @(u) 0.5 * (erf((u + bixelWidth / 2) / (sqrt(2) * sigma)) - erf((u - bixelWidth / 2) / (sqrt(2) * sigma)));
-            psiLat = edge(isoLatDists(:, 1)) .* edge(isoLatDists(:, 2));
+            sigma = sigma .* [1 1];
+            edge = @(u, s) 0.5 * (erf((u + bixelWidth / 2) / (sqrt(2) * s)) - erf((u - bixelWidth / 2) / (sqrt(2) * s)));
+            psiLat = edge(isoLatDists(:, 1), sigma(1)) .* edge(isoLatDists(:, 2), sigma(2));
 
             r = sqrt((rayPos(1) + isoLatDists(:, 1)).^2 + (rayPos(3) + isoLatDists(:, 2)).^2);
             psiLat = psiLat .* interp1(primaryFluence(:, 1), primaryFluence(:, 2), r, 'linear', 0);

@@ -23,3 +23,13 @@ Tabulated fluence spectra of any particle type (:class:`matRad_FluenceSpectrum`)
    :show-inheritance:
 
 ..
+
+Virtual source models
+---------------------
+
+Virtual source models of the treatment head (:class:`matRad_VirtualSourceModel`), e.g. the single-source Tacke model (:class:`matRad_VirtualSourceModelTacke`).
+
+.. automodule:: matRad.basedata.sourceModels
+   :members:
+   :undoc-members:
+   :show-inheritance:

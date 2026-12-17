@@ -93,7 +93,7 @@ The collapsed cone convolution/superposition engine :class:`DoseEngines.matRad_P
 
 For each bixel the engine
 
-1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the machine penumbra, multiplied by the primary fluence profile ``machine.data.primaryFluence``, the inverse square law and the attenuation along the radiological depth,
+1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the focal spot of the virtual source model projected through the collimator (``machine.meta.SCD``), multiplied by the photon fluence of the source model in the isocenter plane, the inverse square law and the attenuation along the radiological depth,
 2. transports the TERMA with collapsed cones (default 12 polar x 8 azimuthal directions, polar axis along the beam axis) on a sub-volume of the dose grid that extends ``scatterCutOff`` around the TERMA. For each direction the volume is traversed plane by plane on a sheared lattice anchored to the dose grid, so that every voxel is visited exactly once per direction, and the recursion of Ahnesjö is applied to the primary and scatter kernel components with density scaled step lengths (relative electron density of the ray tracing, interpolated on the dose grid),
 3. returns the dose on the voxels within ``max(geometricLateralCutOff, scatterCutOff)`` around the ray, optionally reduced by the lateral dij sampling shared with the SVD engine (:func:`matRad_sampleDij`).
 
@@ -142,7 +142,7 @@ To model a virtual photon source with finite size, the primary fluence is convol
 .. image:: /images/source_penumbra.png
 .. image:: /images/penumbra_gaussian_convolution.png
 
-matRad initially used a hardcoded value of 5mm for the measured penumbra width. From version 2.10.1 on, the value can also be stored in the photon base data file so that it can also be translated to the virtual source size for, for example, Monte Carlo simulations.
+matRad initially used a hardcoded value of 5mm for the measured penumbra width. From version 2.10.1 on, the value can also be stored in the photon base data file. It belongs to the pencil beam engine: the engines that transport photons themselves (collapsed cone, ompMC) take the focal spot size, the photon fluence and the spectrum from a virtual source model of the machine (``machine.data.sourceModels``, see :ref:`photon_source_models`), which falls back to the penumbra and primary fluence of the pencil beam data if the machine has none.
 
 Computational bottlenecks
 #########################

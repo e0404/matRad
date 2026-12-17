@@ -31,8 +31,11 @@ This subfield holds the geometrical source to axis distance in millimeter. In ca
 
 machine.meta.SCD
 ^^^^^^^^^^^^^^^^
-This subfield holds the geometrical source to collimator distance in millimeter. In case of the generic base data set, we use a value of 500 [mm].
-This value is mainly used to convert between penumbra and source width.
+This subfield holds the geometrical source to collimator distance in millimeter: the plane of the field-defining collimator, at which the beamlet corners are given (``stf.ray.rayCorners_SCD``) and through which the focal spot of a source model is projected into the penumbra. For ``photons_Generic.mat`` it is 460 mm, the lower edge of the leaves of the Siemens 160 MLC.
+
+machine.meta.headGeometry
+^^^^^^^^^^^^^^^^^^^^^^^^^
+(optional) Distances [mm] of the components of the treatment head from the target, for source models and Monte Carlo engines: a scalar gives a plane (for the flattening filter its lower face), a pair ``[top bottom]`` the faces of a collimator, an empty field a component the machine does not have. ``photons_Generic.mat`` (Siemens ARTISTE 6 MV with 160 MLC; 160 MLC datasheet and Tacke et al. 2008) holds ``flatteningFilter`` 106, ``monitorChamber`` 150, ``jawsX`` empty (the leaves shape the field in x), ``jawsY`` [222.5 299], ``mlc`` [357 460] and ``accessorySlot`` 560.
 
 machine.data
 ------------
@@ -52,15 +55,23 @@ Attenuation factor (obtained from kernel fitting).
 
 machine.data.primaryFluence
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-Radial fluence distribution of a photon beam.
+Radial fluence distribution of a photon beam, ``[r value]`` with the radius r [mm] in the isocenter plane. It was commissioned together with the kernels of the pencil beam engine and is a relative dose profile rather than a photon fluence; engines that transport photons themselves take the fluence from a source model (``machine.data.sourceModels``), which falls back to this profile if the machine has none.
+
+machine.data.spectra
+^^^^^^^^^^^^^^^^^^^^
+(optional) The fluence spectra of the machine, one plain struct per id (e.g. ``total``, ``primary``, ``extraFocal``, ``electronContamination``), see :ref:`photon_energy_spectra` below. Source models reference them by id; ``matRad_FluenceSpectrum.fromMachine(machine, id)`` returns them. Machines without spectrum ``total`` use ``machine.data.energySpectrum`` or a generic spectrum of their nominal energy.
 
 machine.data.energySpectrum
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-(optional) Photon energy spectrum of the beam, stored as plain struct, see :ref:`photon_energy_spectra` below. Used by the collapsed cone engine; machines without spectrum use a generic spectrum of their nominal energy.
+(optional) A single photon spectrum of all photons, used as spectrum ``total`` if ``machine.data.spectra`` has none.
 
 machine.data.hasFlatteningFilter
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-(optional) ``true`` for a flattened beam, ``false`` for a flattening filter free (FFF) beam. Selects the generic spectrum of machines without ``energySpectrum``. Default: ``true``. ``photons_Generic.mat`` describes a flattened beam.
+(optional) ``true`` for a flattened beam, ``false`` for a flattening filter free (FFF) beam. Selects the generic spectrum of machines without spectrum ``total``. Default: ``true``. ``photons_Generic.mat`` describes a flattened beam.
+
+machine.data.sourceModels
+^^^^^^^^^^^^^^^^^^^^^^^^^
+(optional) Virtual source models of the machine, one struct per model type, see :ref:`photon_source_models` below.
 
 machine.data.kernelPos
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -69,7 +80,7 @@ Lateral Kernel evaluation positions in [mm]. All kernels in machine.data.kernel 
 machine.data.penumbraFWHMatIso
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 Penumbra full width half maximum (FWHM) at isocenter in [mm].
-This value is used to convert between penumbra and source width and in kernel convolution with the field function.
+This value is used by the pencil beam engine in the convolution of the kernels with the field function. Source models without a focal spot size infer it by projecting this penumbra back through the collimator at ``machine.meta.SCD``, which overestimates the spot, since the penumbra of the pencil beam data also holds the blur of the kernels.
 
 machine.data.kernel
 ^^^^^^^^^^^^^^^^^^^
@@ -89,7 +100,7 @@ sampling the tabulated kernel directly.
 
 Energy spectra
 --------------
-A fluence spectrum gives the relative number of particles per energy bin, optionally depending on the off-axis angle between a ray and the central axis. Spectra are objects of the class hierarchy :class:`matRad_FluenceSpectrum` (``matRad/basedata/fluenceSpectra``) and are stored in the machine data as plain structs.
+A fluence spectrum gives the relative number of particles per energy bin, optionally depending on the off-axis angle between a ray and the central axis. Spectra are objects of the class hierarchy :class:`matRad_FluenceSpectrum` (``matRad/basedata/fluenceSpectra``) and are stored in the machine data as plain structs, one per id in ``machine.data.spectra``.
 
 Storage and reading
 ^^^^^^^^^^^^^^^^^^^
@@ -115,7 +126,7 @@ All types accept five fields that state what the spectrum describes:
 * ``particle``: ``'photon'`` (default), ``'electron'``, ``'positron'``, ``'neutron'`` or ``'proton'``, e.g. ``'electron'`` for the electron contamination of a source model. The analytical types (:class:`matRad_PhotonSpectrum`) describe photons only.
 * ``plane``: where the spectrum is defined: ``'unspecified'`` (default), ``'target'`` (below the target, before the flattening filter), ``'preCollimator'`` (after the flattening filter, if any, and before the jaws and the MLC; close to the measurable spectrum of the open beam) or ``'phantomSurface'`` (in the collimated field at the phantom surface).
 * ``planeDistance``: distance [mm] of that plane from the source along the central axis, empty if not given.
-* ``component``: which particles of the beam the spectrum holds: ``'total'`` (default; every particle that leaves the treatment head), ``'primary'`` (particles that trace back to the target spot) or ``'headScatter'`` (particles scattered in the head, e.g. in the flattening filter, the primary collimator and the jaws). The plane alone does not say this: a spectrum after the flattening filter contains both the primary photons and those scattered in the filter. A model with a single photon source, such as the collapsed cone engine, needs a ``'total'`` spectrum; a source model with an extra-focal source holds a ``'primary'`` and a ``'headScatter'`` spectrum.
+* ``component``: which particles of the beam the spectrum holds: ``'total'`` (default; every particle that leaves the treatment head), ``'primary'`` (particles that trace back to the target spot), ``'extraFocal'`` (particles scattered in the head, e.g. in the flattening filter, the primary collimator and the jaws) or ``'contamination'`` (charged particles from the head and the air, e.g. the contamination electrons of a photon beam). The plane alone does not say this: a spectrum after the flattening filter contains both the primary photons and those scattered in the filter. A model with a single photon source, such as the collapsed cone engine, needs a ``'total'`` spectrum; a source model with an extra-focal source holds a ``'primary'`` and an ``'extraFocal'`` spectrum.
 * ``fieldSize``: side length [mm] of the square field, at ``referenceDistance``, in which the spectrum was determined, empty if not given. The share of head scatter grows with the field, so a ``'total'`` spectrum softens slightly with the field size (for the Siemens PRIMUS 6 MV beam below, the mean energy on the axis is 1.86 MeV in a 5 x 5 cm² field and 1.77 MeV in a 20 x 20 cm² field). The head scatter also changes the output with the field size (head scatter factor); a spectrum does not describe this.
 
 Radial positions (the knots of the ``'filter'`` model and the reference disc) are always given in the plane ``referenceDistance`` [mm] from the source (default 1000 mm), independently of ``plane``.
@@ -147,6 +158,32 @@ Published spectra and generic spectra by nominal energy
 
 Use by the dose engines
 ^^^^^^^^^^^^^^^^^^^^^^^
-The collapsed cone engine builds its polyenergetic kernel from the reference spectrum of ``pln.propDoseCalc.energySpectrum`` or, if not given, of ``machine.data.energySpectrum``. It accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra. As it has a single photon source, the spectrum should hold all photons (``component`` ``'total'``): a ``'primary'`` spectrum is used with a warning, since the kernel then lacks the softer head scatter, and a ``'headScatter'`` spectrum is rejected. Machines without spectrum use ``fromNominalEnergy`` with ``machine.data.energy`` and ``machine.data.hasFlatteningFilter``, with a message; outside 4 to 25 MV a spectrum has to be given.
+The collapsed cone engine builds its polyenergetic kernel from the reference spectrum of ``pln.propDoseCalc.energySpectrum`` or, if not given, of its source model (see :ref:`photon_source_models`); the ompMC engine samples the reference spectrum of its source model. It accepts photon spectra defined in any plane, e.g. ``'preCollimator'`` or ``'phantomSurface'`` spectra. As it has a single photon source, the spectrum should hold all photons (``component`` ``'total'``): a ``'primary'`` spectrum is used with a warning, since the kernel then lacks the softer head scatter, and ``'extraFocal'`` and ``'contamination'`` spectra are rejected. Machines without spectrum use ``fromNominalEnergy`` with ``machine.data.energy`` and ``machine.data.hasFlatteningFilter``, with a message; outside 4 to 25 MV a spectrum has to be given.
 
-``photons_Generic.mat`` contains an ``'aliRogers'`` spectrum of all photons (``'total'``: focal photons and photons scattered in the flattening filter, the primary collimator and the jaws) of a Siemens PRIMUS 6 MV beam in a 20 x 20 cm² field (``fieldSize`` 200 mm) at the isocenter (``'phantomSurface'`` at 1000 mm). It was fitted jointly within 11.5 cm of the axis to the IAEA phase space ``SIEMENS_PRIMUS_6mv_20x20`` (photons above 0.1 MeV): :math:`E_e` = 6.2476 MeV, :math:`c_1` = 0.9058, :math:`c_2` = 5.2310, :math:`c_3` = -0.8932 and :math:`c_4` = 0.0092 MeV on the central axis, with an aluminium ``'filter'`` softening to -9.54 g/cm² at 110 mm, the end of the phase space. Beyond, the softening is extrapolated to -18.40 g/cm² at 350 mm, with the ratio of the mean energy to its central axis value falling by 0.006 per cm (1.31 MeV at 30 cm), so that it does not stop at the edge of the fitted region. Its mean energy above 0.1 MeV is 1.78 MeV on the central axis, 1.72 MeV over the reference disc and 1.54 MeV at 10 cm, as in the phase space; the primary photons alone would be about 0.1 MeV harder. Electron contamination is not included.
+``photons_Generic.mat`` contains as ``spectra.total`` an ``'aliRogers'`` spectrum of all photons (``'total'``: focal photons and photons scattered in the flattening filter, the primary collimator and the jaws) of a Siemens PRIMUS 6 MV beam in a 20 x 20 cm² field (``fieldSize`` 200 mm) at the isocenter (``'phantomSurface'`` at 1000 mm). It was fitted jointly within 11.5 cm of the axis to the IAEA phase space ``SIEMENS_PRIMUS_6mv_20x20`` (photons above 0.1 MeV): :math:`E_e` = 6.2476 MeV, :math:`c_1` = 0.9058, :math:`c_2` = 5.2310, :math:`c_3` = -0.8932 and :math:`c_4` = 0.0092 MeV on the central axis, with an aluminium ``'filter'`` softening to -9.54 g/cm² at 110 mm, the end of the phase space. Beyond, the softening is extrapolated to -18.40 g/cm² at 350 mm, with the ratio of the mean energy to its central axis value falling by 0.006 per cm (1.31 MeV at 30 cm), so that it does not stop at the edge of the fitted region. Its mean energy above 0.1 MeV is 1.78 MeV on the central axis, 1.72 MeV over the reference disc and 1.54 MeV at 10 cm, as in the phase space; the primary photons alone would be about 0.1 MeV harder. The same phase spaces give ``spectra.primary`` (photons that trace back to within 3 mm of the target; :math:`E_e` = 6.3347 MeV, :math:`c_1` = 1.1611, :math:`c_2` = 5.2712, :math:`c_3` = -0.7856, :math:`c_4` = 0, with its own aluminium softening; 1.89 MeV on the axis), ``spectra.extraFocal`` (the other photons; :math:`E_e` = 6.0691 MeV, :math:`c_1` = 0.7494, :math:`c_2` = 3.8905, :math:`c_3` = -1.7906, :math:`c_4` = 0.0294, without off-axis model; 1.03 MeV) and ``spectra.electronContamination`` (a histogram of :math:`e^{-E / 1.7285\,\mathrm{MeV}}` from 0.1 to 7.98 MeV, mean 1.75 MeV). All softening beyond about 11 cm is extrapolated: no PRIMUS data covers larger radii.
+
+.. _photon_source_models:
+
+Virtual source models
+---------------------
+A virtual source model describes the particles that leave the treatment head: the geometry of its sources, their fluence and the spectra of their particles. Source models are objects of the class hierarchy :class:`matRad_VirtualSourceModel` (``matRad/basedata/sourceModels``) and are stored as plain structs in ``machine.data.sourceModels.<type>``, one per model type (e.g. ``tacke``; later also Fippel or Eclipse-like models). They reference the spectra of the machine by their id in ``machine.data.spectra``.
+
+Dose engines that transport photons themselves list the model types they can use, in the order of their preference, in their constant ``supportedSourceModels`` (the collapsed cone and the ompMC engine: ``{'tacke'}``). ``pln.propDoseCalc.sourceModel`` selects the model: empty (default) takes the first supported type the machine contains; a type name, a model struct with the field ``type`` or a model object can be given instead. A type the machine does not contain is inferred from the other machine data where the model allows it, with a message. The pencil beam engine uses no source model.
+
+Tacke model
+^^^^^^^^^^^
+The Tacke model (:class:`matRad_VirtualSourceModelTacke`, after Tacke et al. 2006 and 2008) is the minimal single-source model: one Gaussian focal spot in the target plane emits all photons with one ``'total'`` spectrum. Their lateral distribution is a radial table of the photon density per unit area of a plane below the flattening filter; a photon starts at a point drawn from the table and flies along the line from a point drawn from the focal spot through it. The focal spot therefore blurs the table in every plane below it and shapes the geometric penumbra of the collimators. Its fields are:
+
+* ``focalSpotFWHM``: FWHM [mm] of the focal spot, ``[x y]`` in the beam's eye view (x: direction of leaf motion).
+* ``spectrum``: id of the photon spectrum (default ``'total'``), or a spectrum struct.
+* ``fluencePlaneDistance``, ``fluenceRadius``, ``fluence``: distance [mm] of the plane of the table from the target, radii [mm] in that plane and the relative planar photon density, interpolated linearly and zero beyond the table. It is a density per unit area of the plane, not the fluence normal to the rays.
+* ``fittedRadius``: radius [mm] in the fluence plane up to which the table was fitted.
+* ``electronContamination``: struct with the id of the electron ``spectrum`` and the ``particleRatio`` of electrons to photons on the axis in air (at ``referenceDistance`` in a field of side ``fieldSize``), and the geometry of its two parts: a main part, a uniform disc of ``discRadius`` in the plane ``planeDistance`` aimed at a Gaussian of ``targetSigma`` in the target plane, and a flat part of relative weight ``flatWeight``, a disc of ``flatDiscRadius`` aimed evenly over the open field.
+* ``outputCorrection``: ``fieldSize`` [mm] and ``factor``, the measured output factors divided by those of the model. A single source has no head scatter, so it overestimates the output of small and medium fields; the factor takes the role of the head scatter factor.
+* ``provenance``: where the parameters come from. A fluence table is only valid together with the spectrum (including its off-axis softening) it was fitted with.
+
+Missing fields are inferred: the fluence from ``machine.data.primaryFluence`` in the isocenter plane, the focal spot from ``penumbraFWHMatIso`` projected back through the collimator at ``machine.meta.SCD`` and the spectrum from ``machine.data.spectra``. For a machine without source model this reproduces the primary fluence and penumbra of the pencil beam data.
+
+The collapsed cone engine blurs the bixel edges with the focal spot projected through the collimator at ``machine.meta.SCD`` and weights the TERMA with the fluence of the model in the isocenter plane, blurred by the focal spot. The ompMC engine starts its photons in the focal spot, samples the reference spectrum and weights each beamlet with the fluence at its center. Neither engine simulates the electron contamination or applies the output correction yet.
+
+``photons_Generic.mat`` contains the Tacke model of the Siemens ARTISTE 6 MV with 160 MLC: a focal spot of 1.75 mm FWHM, fitted to the 20-80 % penumbrae of the Y jaws and the leaf sides of Tacke et al. (2008) for a single source with the ``'total'`` spectrum (with an extra-focal source the spot would be about 1.45 mm; the leaf tips are no source measurement), and the photon density in the plane of the PRIMUS phase spaces at 186.3 mm, fitted to the measured diagonal profile of the 40 x 40 cm² field (SSD 985 mm, depth 15 mm) with the ``'total'`` spectrum and the electron contamination held at the PRIMUS values (particle ratio 0.00156; not fitted to the ARTISTE). The density rises by 28 % towards 17 cm off axis, where the measured dose rises by 8 %: off axis the spectrum is softer and deposits less dose per photon. Beyond 254.6 mm at the isocenter the table holds the measured dose shape, falling to zero at 350 mm. The output correction varies between 0.936 and 1.021.
