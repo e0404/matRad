@@ -169,7 +169,7 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
 
 **pln.propDoseCalc.energySpectrum**
 
-    Photon energy spectrum used to combine the kernels, as struct with the bin centers ``energy`` [MeV] and the relative ``fluence`` per bin, or as EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum and a nominal energy of 6 MV currently use the 6 MV spectrum of ompMC (``thirdParty/ompMC/spectra/mohan6.spectrum``).
+    Photon energy spectrum whose reference spectrum (average over the reference field) is used to combine the kernels: a photon spectrum object (:class:`matRad_FluenceSpectrum`), a struct as described for ``machine.data.energySpectrum`` in the photon base data, or an EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum use the generic Ali-Rogers spectrum of their nominal energy (4 to 25 MV, with or without flattening filter according to ``machine.data.hasFlatteningFilter``), see :ref:`photon_energy_spectra`.
 
 **pln.propDoseCalc.beamForward**
 
