@@ -33,6 +33,21 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
     % bindToMachine resolves the spectrum ids of a model and completes
     % missing parameters from the machine.
     %
+    % Dose engines query a bound model only through the methods of this
+    % class, so that they work with every model type they support:
+    %
+    % - getFluence / getFluenceProfile: relative photon fluence at points
+    %   of a plane, or as radial profile
+    % - getSpectrum / getBinnedSpectrum: the photon spectrum object (its
+    %   reference spectrum is the one of a broad reference field) and the
+    %   spectrum at an off-axis angle that belongs to the fluence
+    % - getTermaSofteningFactor: TERMA in water of the off-axis spectrum
+    %   relative to the central axis spectrum, the correction of engines
+    %   that transport a single spectrum
+    % - getEdgePenumbraFWHM: geometric penumbra of a collimator edge
+    % - getSourceFWHM: width of the source for Monte Carlo codes that
+    %   sample a single Gaussian source
+    %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
     % Copyright 2026 the matRad development team.
@@ -74,6 +89,52 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
 
     end
 
+    methods % (Abstract)
+
+        function phi = getFluence(this, x, y, distance) %#ok<STOUT,INUSD>
+            % Relative photon fluence (planar density) at the points (x, y)
+            % [mm] of the plane at distance [mm] from the source, in the
+            % beam's eye view (x: direction of leaf motion)
+            throw(MException('MATLAB:class:AbstractMember', 'getFluence of %s needs to be implemented.', class(this)));
+        end
+
+        function profile = getFluenceProfile(this, distance, spacing) %#ok<STOUT,INUSD>
+            % Radial profile [r, value] of the relative photon fluence along
+            % the x axis of the plane at distance [mm] from the source, with
+            % radii at most spacing [mm] apart, so that linear interpolation
+            % reproduces the fluence; zero beyond the last radius
+            throw(MException('MATLAB:class:AbstractMember', 'getFluenceProfile of %s needs to be implemented.', class(this)));
+        end
+
+        function spectrum = getSpectrum(this) %#ok<STOUT>
+            % Photon spectrum object (matRad_FluenceSpectrum) of the model
+            throw(MException('MATLAB:class:AbstractMember', 'getSpectrum of %s needs to be implemented.', class(this)));
+        end
+
+        function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges) %#ok<STOUT,INUSD>
+            % Binned photon spectrum (see
+            % matRad_FluenceSpectrum.getBinnedSpectrum) of the photons that
+            % getFluence counts at the off-axis angle [deg], or the
+            % reference spectrum (offAxisAngle 'reference')
+            throw(MException('MATLAB:class:AbstractMember', 'getBinnedSpectrum of %s needs to be implemented.', class(this)));
+        end
+
+        function fwhm = getEdgePenumbraFWHM(this, collimatorPlanes, distance) %#ok<STOUT,INUSD>
+            % Geometric penumbra FWHM [mm], [x y], of a collimator edge in
+            % the plane at distance [mm] from the source. collimatorPlanes
+            % is the distance [mm] of a thin edge or [top bottom] of a thick
+            % focused edge
+            throw(MException('MATLAB:class:AbstractMember', 'getEdgePenumbraFWHM of %s needs to be implemented.', class(this)));
+        end
+
+        function fwhm = getSourceFWHM(this) %#ok<STOUT>
+            % FWHM [mm], [x y], of a single Gaussian source in the target
+            % plane that represents the model in Monte Carlo codes
+            throw(MException('MATLAB:class:AbstractMember', 'getSourceFWHM of %s needs to be implemented.', class(this)));
+        end
+
+    end
+
     methods
 
         function set.provenance(this, value)
@@ -108,6 +169,39 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             end
             msg = this.completeFromMachine(machine);
             this.isBound = true;
+        end
+
+        function factor = getTermaSofteningFactor(this, offAxisAngles, depths)
+            % TERMA in water per photon of the spectrum at the off-axis
+            % angles relative to that of the central axis spectrum
+            %
+            % call:
+            %   factor = this.getTermaSofteningFactor(offAxisAngles, depths)
+            %
+            % input:
+            %   offAxisAngles:  off-axis angles [deg]
+            %   depths:         depths [mm] in water
+            %
+            % output:
+            %   factor:         numel(offAxisAngles) x numel(depths) matrix
+            %                   of T(theta, d) / T(0, d) with the TERMA per
+            %                   photon T(d) = sum E phi(E) mu(E) exp(-mu(E) d)
+            %
+            % Engines that transport a single spectrum (e.g. the collapsed
+            % cone kernel of the reference spectrum, one spectrum file for
+            % Monte Carlo) scale the fluence with this factor to account for
+            % the off-axis softening of the spectrum. It is relative to the
+            % central axis, where the engines match their depth dose and
+            % absolute dose to the machine data.
+            centralAxis = this.getBinnedSpectrum(0);
+            energyEdges = centralAxis.energyEdges;
+            depths = double(depths(:)') / 10;
+            [termaRef, mu] = matRad_VirtualSourceModel.termaPerPhoton(centralAxis, depths);
+            factor = zeros(numel(offAxisAngles), numel(depths));
+            for i = 1:numel(offAxisAngles)
+                spectrum = this.getBinnedSpectrum(double(offAxisAngles(i)), energyEdges);
+                factor(i, :) = matRad_VirtualSourceModel.termaPerPhoton(spectrum, depths, mu) ./ termaRef;
+            end
         end
 
         function s = struct(this)
@@ -296,6 +390,44 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             classList = cachedClassList;
         end
 
+        function planes = beamletCollimatorPlanes(machine)
+            % Distances [mm] from the source of the collimator that shapes
+            % the beamlets: [top bottom] of the MLC leaf stack
+            % (machine.meta.headGeometry.mlc) if given, else the thin edge
+            % at machine.meta.SCD
+            %
+            % call:
+            %   planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine)
+            %
+            % The leaf ends (x) and leaf sides (y) of the MLC shape the
+            % edges between beamlets. Jaws only shape the outer edges of a
+            % field, which a beamlet does not know.
+            matRad_cfg = MatRad_Config.instance();
+            planes = [];
+            if isfield(machine.meta, 'headGeometry') && isstruct(machine.meta.headGeometry) && isfield(machine.meta.headGeometry, 'mlc')
+                planes = machine.meta.headGeometry.mlc;
+            end
+            if isempty(planes)
+                planes = matRad_getFieldOrDefault(machine.meta, 'SCD', []);
+            end
+            if isempty(planes)
+                matRad_cfg.dispError('The machine needs machine.meta.SCD or machine.meta.headGeometry.mlc for the collimator of the beamlets.');
+            end
+            planes = matRad_VirtualSourceModel.checkCollimatorPlanes(planes);
+        end
+
+        function planes = checkCollimatorPlanes(planes)
+            % Returns the collimator planes as [top bottom] [mm] (equal for
+            % a thin edge) if they are one or two increasing positive
+            % distances, else raises an error
+            if ~(isnumeric(planes) && any(numel(planes) == [1 2]) && isreal(planes) && all(isfinite(planes(:)) & planes(:) > 0) && ...
+                 planes(1) <= planes(end))
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('Collimator planes must be one distance [mm] or two increasing distances [top bottom] from the source.');
+            end
+            planes = double([planes(1) planes(end)]);
+        end
+
         function value = checkDistance(value, propertyName, allowEmpty)
             % Returns value as double if it is a positive finite scalar
             % (or empty, if allowed), else raises an error naming the
@@ -319,6 +451,17 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             % Properties that are not stored parameters of a model
             names = {'shortName', 'name', 'possibleRadiationModes', 'inferredProperties', 'isBound', 'spectrumModel', ...
                      'spectrumMessage', 'electronSpectrumModel', 'electronSpectrumMessage'};
+        end
+
+        function [terma, mu] = termaPerPhoton(spectrum, depths, mu)
+            % TERMA per photon sum E phi(E) mu(E) exp(-mu(E) d) [MeV cm^2/g]
+            % of a binned spectrum in water at the depths [cm], and the
+            % attenuation coefficients mu [cm^2/g] of its bins
+            if nargin < 3
+                mu = matRad_FluenceSpectrum.massAttenuation('water', spectrum.energy(:)');
+            end
+            weights = spectrum.fluence(:)' .* spectrum.energy(:)' .* mu;
+            terma = weights * exp(-mu(:) * depths);
         end
 
         function name = typeName(type)

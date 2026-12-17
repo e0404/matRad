@@ -10,8 +10,12 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
     % is aimed at the beamlet at the collimator (machine.meta.SCD) and
     % carries the reference spectrum of the model. The beamlet doses are
     % weighted with the fluence of the model at the beamlet center in the
-    % isocenter plane. The electron contamination and the output correction
-    % of a model are not simulated.
+    % isocenter plane, times the TERMA at softeningReferenceDepth of the
+    % spectrum at the off-axis angle of the beamlet relative to the
+    % reference spectrum (getTermaSofteningFactor; a depth independent
+    % approximation of the off-axis softening, since ompMC reads a single
+    % spectrum). The electron contamination and the output correction of a
+    % model are not simulated.
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -57,12 +61,14 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
         cubeMatIx       % material assignment
 
         activeSourceModel   % virtual source model object (matRad_VirtualSourceModel) of the dose calculation
-        bixelFluence        % relative fluence of the source model at the beamlet centers in the isocenter plane, one per beamlet
+        bixelFluence        % relative fluence of the source model at the beamlet centers in the isocenter plane, times the off-axis softening factor
         sourceSpectrumFile  % temporary spectrum file of the source model read by ompMC
     end
 
     properties (Constant, Access = protected)
         maxSpectrumBins = 150 % largest number of energy bins of the spectrum file (ompMC reads at most 200)
+        softeningReferenceDepth = 100 % depth [mm] in water of the off-axis softening factor of the beamlets
+        softeningRadiusSpacing = 5 % spacing [mm] of the radii in the isocenter plane at which the softening factor is evaluated
     end
 
     properties (Constant)
@@ -297,10 +303,13 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             % fluence at the beamlet centers
             matRad_cfg = MatRad_Config.instance();
             [this.activeSourceModel, msg] = matRad_VirtualSourceModel.select(this.machine, this.sourceModel, this.supportedSourceModels, this.name);
-            if ~isempty(msg)
+            model = this.activeSourceModel;
+            if ~isempty(model.inferredProperties)
+                matRad_cfg.dispWarning('%s', msg);
+            elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
-            spectrum = this.activeSourceModel.getSpectrum();
+            spectrum = model.getSpectrum();
             if ~strcmp(spectrum.particle, 'photon')
                 matRad_cfg.dispError('The ompMC engine needs a photon spectrum, not a %s spectrum.', spectrum.particle);
             end
@@ -315,7 +324,15 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
             rayPos = arrayfun(@(beam) vertcat(beam.ray.rayPos_bev), stf, 'UniformOutput', false);
             rayPos = vertcat(rayPos{:});
-            this.bixelFluence = this.activeSourceModel.getFluence(sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2), this.machine.meta.SAD);
+            SAD = this.machine.meta.SAD;
+            fluence = model.getFluence(rayPos(:, 1), rayPos(:, 3), SAD);
+
+            % off-axis softening, interpolated between radii in the
+            % isocenter plane
+            rayRadius = sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2);
+            radius = 0:this.softeningRadiusSpacing:max(rayRadius) + this.softeningRadiusSpacing;
+            softening = model.getTermaSofteningFactor(matRad_FluenceSpectrum.offAxisAngleFromIsoDistance(radius, SAD), this.softeningReferenceDepth);
+            this.bixelFluence = fluence .* interp1(radius(:), softening(:), rayRadius, 'linear');
         end
 
         function deleteSourceSpectrumFile(this)
@@ -368,7 +385,7 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             obj.ompMCoptions.monoEnergy         = 0.1;
             obj.ompMCoptions.charge             = 0;
             obj.ompMCoptions.sourceGeometry     = 'gaussian';
-            obj.ompMCoptions.sourceGaussianWidth = mean(obj.activeSourceModel.focalSpotFWHM) / sqrt(8 * log(2)) / obj.scale;
+            obj.ompMCoptions.sourceGaussianWidth = mean(obj.activeSourceModel.getSourceFWHM()) / sqrt(8 * log(2)) / obj.scale;
 
             % start MC transport
             obj.ompMCoptions.dataFolder   = [obj.omcFolder filesep 'data' filesep];
@@ -622,7 +639,8 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             end
             available = true;
             msg = strtrim(sprintf(['%s The ompMC engine approximates the machine with the virtual source model without the collimator ' ...
-                                   'geometry and the electron contamination.'], msg));
+                                   'geometry and the electron contamination, and the off-axis softening with a depth independent ' ...
+                                   'factor.'], msg));
         end
 
         function compileOmpMCInterface(dest, omcFolder)

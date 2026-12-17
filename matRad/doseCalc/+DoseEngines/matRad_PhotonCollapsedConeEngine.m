@@ -42,12 +42,18 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - dijSampling: sampling parameters, see matRad_sampleDij
     %
     %   The beam is taken from the virtual source model: the TERMA follows
-    %   its fluence in the isocenter plane (blurred by the focal spot), each
-    %   bixel edge is blurred by the focal spot projected through the
-    %   collimator at machine.meta.SCD, and the kernel uses its spectrum. The
-    %   electron contamination and the output correction of a model are not
-    %   applied. A Tacke model inferred from a machine without source model
-    %   reproduces the primary fluence and penumbra of the pencil beam data.
+    %   its fluence in the isocenter plane (blurred by the focal spot) and
+    %   the TERMA of its spectrum at the off-axis angle of each ray, relative
+    %   to the reference spectrum (getTermaSofteningFactor); each bixel edge
+    %   is blurred by the focal spot projected through the MLC leaf stack
+    %   (machine.meta.headGeometry.mlc, else the collimator at
+    %   machine.meta.SCD, see matRad_VirtualSourceModel.beamletCollimatorPlanes),
+    %   and the kernel uses the reference spectrum. The electron
+    %   contamination and the output correction of a model are not applied
+    %   (a dose influence matrix has no field size for the output
+    %   correction). A Tacke model inferred from a machine without source
+    %   model reproduces the primary fluence and penumbra of the pencil beam
+    %   data, without off-axis softening.
     %
     %   The polyenergetic kernel is built from the kernel database and the
     %   reference spectrum of the source model (TERMA weighted; the average over
@@ -57,8 +63,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   matRad_getCollapsedConeKernel.
     %
     %   Limitations: the spectral hardening of the TERMA is approximated by a
-    %   depth dependent effective attenuation coefficient (no off-axis
-    %   softening, no spectral kernel) and the kernel is computed in water
+    %   depth dependent effective attenuation coefficient times the relative
+    %   TERMA of the off-axis spectrum (no spectral kernel; the kernel of the
+    %   reference spectrum is used off axis) and the kernel is computed in water
     %   and scaled with the relative electron density. For range uncertainty
     %   scenarios, the radiological depth scaling is applied to the TERMA
     %   calculation, whereas the kernel transport uses the unscaled relative
@@ -106,6 +113,8 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
 
     properties (Constant, Access = protected)
         fluenceProfileSpacing = 1 % spacing [mm] of the fluence profile in the isocenter plane
+        softeningRadiusSpacing = 5 % spacing [mm] of the radii in the isocenter plane of the off-axis softening table
+        softeningDepths = 0:10:600 % radiological depths [mm] of the off-axis softening table, held constant beyond
     end
 
     properties (SetAccess = protected, GetAccess = public)
@@ -116,6 +125,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         activeSourceModel % virtual source model object (matRad_VirtualSourceModel) of the dose calculation
         penumbraFWHM % geometric penumbra FWHM [mm] of the bixel edges at the isocenter, [x z] in beam's eye view
         fluenceProfile % relative primary photon fluence [r, value] in the isocenter plane, r [mm]
+        termaSoftening % off-axis softening: struct with radius [mm] in the isocenter plane, depth [mm] and factor, empty: none
         mexAvailable = false % true if the compiled transport is used
         densityCubes % relative electron density cubes on the dose grid, one per CT scenario
         localDirections % cone directions in the local frame with the polar axis along z
@@ -224,22 +234,27 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         end
 
         function initSourceModel(this)
-            % Selects the virtual source model and derives the penumbra and
-            % the fluence profile in the isocenter plane from it
+            % Selects the virtual source model and derives the penumbra, the
+            % fluence profile in the isocenter plane and the off-axis
+            % softening of the TERMA from it
             matRad_cfg = MatRad_Config.instance();
             [this.activeSourceModel, msg] = matRad_VirtualSourceModel.select(this.machine, this.sourceModel, this.supportedSourceModels, this.name);
-            if ~isempty(msg)
+            model = this.activeSourceModel;
+            if ~isempty(model.inferredProperties)
+                matRad_cfg.dispWarning('%s', msg);
+            elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
-            model = this.activeSourceModel;
             SAD = this.machine.meta.SAD;
-            this.penumbraFWHM = model.getProjectedFocalSpotFWHM(this.machine.meta.SCD, SAD);
-            % the profile keeps the projected knots of the table, so that a
-            % table in the isocenter plane is reproduced exactly
-            projected = model.fluenceRadius * SAD / model.fluencePlaneDistance;
-            sigmaIso = mean(model.focalSpotFWHM) / sqrt(8 * log(2)) * abs(SAD - model.fluencePlaneDistance) / model.fluencePlaneDistance;
-            radii = unique([projected 0:this.fluenceProfileSpacing:projected(end) + 5 * sigmaIso]);
-            this.fluenceProfile = [radii(:) model.getFluence(radii(:), SAD)];
+            this.penumbraFWHM = model.getEdgePenumbraFWHM(matRad_VirtualSourceModel.beamletCollimatorPlanes(this.machine), SAD);
+            this.fluenceProfile = model.getFluenceProfile(SAD, this.fluenceProfileSpacing);
+
+            radius = 0:this.softeningRadiusSpacing:this.fluenceProfile(end, 1) + this.softeningRadiusSpacing;
+            factor = model.getTermaSofteningFactor(matRad_FluenceSpectrum.offAxisAngleFromIsoDistance(radius, SAD), this.softeningDepths);
+            this.termaSoftening = [];
+            if any(abs(factor(:) - 1) > 1e-12)
+                this.termaSoftening = struct('radius', radius(:), 'depth', this.softeningDepths(:), 'factor', factor);
+            end
         end
 
         function validateKernelSettings(this)
@@ -471,6 +486,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             terma = this.calcTerma(currRay.SAD, this.hardeningMu0, sigma, currRay.bixelWidth, ...
                                    this.fluenceProfile, currRay.rayPos_bev, currRay.radDepths, ...
                                    currRay.geoDepths, currRay.isoLatDists, this.hardeningBeta);
+            if ~isempty(this.termaSoftening)
+                terma = terma .* this.softeningOfRay(this.termaSoftening, currRay.rayPos_bev, currRay.radDepths);
+            end
         end
 
         function [boxLo, boxHi] = sourceBox(this, ix, terma)
@@ -696,6 +714,18 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             e2 = cross(u, e1);
             dirsWorld = [e1 e2 u] * localDirs;
             dirs = dirsWorld([2 1 3], :);
+        end
+
+        function factor = softeningOfRay(softening, rayPos, radDepths)
+            % Relative TERMA of the off-axis spectrum of a ray (see
+            % matRad_VirtualSourceModel.getTermaSofteningFactor) at the
+            % radiological depths [mm], interpolated in the table of the
+            % radii in the isocenter plane and the depths
+            radius = min(sqrt(rayPos(1)^2 + rayPos(3)^2), softening.radius(end));
+            curve = interp1(softening.radius, softening.factor, radius, 'linear');
+            depths = min(max(double(radDepths(:)), softening.depth(1)), softening.depth(end));
+            factor = interp1(softening.depth, curve(:), depths, 'linear');
+            factor(~isfinite(factor)) = 1;
         end
 
         function terma = calcTerma(SAD, mu, sigma, bixelWidth, primaryFluence, rayPos, radDepths, geoDists, isoLatDists, beta)

@@ -833,8 +833,14 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % Mass attenuation coefficient [cm^2/g] of 'aluminium' (1.56 keV
             % to 30 MeV) or 'tungsten' (69.5 keV to 30 MeV) at the photon
             % energies [MeV], parameterizations of Ali and Rogers (2012,
-            % table 3)
+            % table 3), or of 'water' (NIST XCOM, total attenuation with
+            % coherent scattering, 0.1 to 30 MeV, interpolated log-log)
             switch material
+                case 'water'
+                    tableEnergy = [0.1 0.15 0.2 0.3 0.4 0.5 0.6 0.8 1 1.25 1.5 2 3 4 5 6 8 10 15 20 30];
+                    tableMu = [0.1707 0.1505 0.137 0.1186 0.1061 0.09687 0.08956 0.07865 0.07072 0.06323 0.05754 0.04942 ...
+                               0.03969 0.03403 0.03031 0.0277 0.02429 0.02219 0.01941 0.01813 0.0171];
+                    mu = exp(interp1(log(tableEnergy), log(tableMu), log(energy), 'linear', 'extrap'));
                 case 'aluminium'
                     a = [6.107e-2 1.694e-2 -2.390e-3 3.116e-4 5.286e-4 2.507e-5];
                     b = [1 7.769e-1 2.434e-1 3.838e-2 3.042e-3 9.686e-5];
@@ -846,7 +852,7 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                     mu = exp(polyval(fliplr(a), energy) ./ polyval(fliplr(b), energy));
                 otherwise
                     matRad_cfg = MatRad_Config.instance();
-                    matRad_cfg.dispError('No mass attenuation coefficients for ''%s'', use ''aluminium'' or ''tungsten''.', material);
+                    matRad_cfg.dispError('No mass attenuation coefficients for ''%s'', use ''aluminium'', ''tungsten'' or ''water''.', material);
             end
         end
 

@@ -9,7 +9,9 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     % focal spot through its starting point. The focal spot therefore blurs
     % the table in every plane below it, and it shapes the geometric
     % penumbra of the collimators. Off-axis softening is part of the
-    % spectrum (offAxisSoftening). The model follows Tacke et al [1, 2].
+    % spectrum (offAxisSoftening): the photons counted by the table at an
+    % off-axis angle have the spectrum at that angle. The model follows
+    % Tacke et al [1, 2].
     %
     % Parameters (machine.data.sourceModels.tacke):
     %
@@ -27,6 +29,11 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     % - fluence: relative photon density per unit area of the plane at
     %   fluenceRadius (a planar density, not the fluence normal to the
     %   rays), interpolated linearly and zero beyond the last radius
+    % - fluenceType: 'photon' (default) if the table counts photons, whose
+    %   spectrum softens off axis, or 'dose' if it is a dose-shaped profile
+    %   that already contains the effect of the softening (e.g. the
+    %   primaryFluence of the pencil beam engine); the spectrum of a 'dose'
+    %   table is the reference spectrum at every off-axis angle
     % - fittedRadius: radius [mm] in the fluence plane up to which the
     %   table was fitted to measurements, empty if not given; beyond, the
     %   table holds an extension
@@ -50,14 +57,23 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     %   only valid together with the spectrum (and its off-axis softening)
     %   it was fitted with.
     %
+    % The geometric penumbra of a collimator edge is the focal spot
+    % projected through it (getEdgePenumbraFWHM). For a thick focused edge
+    % between the planes [top bottom] the source points on the one side of
+    % the axis see the top, those on the other side the bottom of the edge,
+    % so the edge spread function is a split normal; it is approximated by
+    % a Gaussian of the mean of both magnifications.
+    %
     % Missing parameters are inferred from the other machine data when the
     % model is bound to a machine (bindToMachine): the fluence from
     % machine.data.primaryFluence in the isocenter plane (a dose profile
-    % fitted for the pencil beam engine, used as photon fluence), the focal
-    % spot from the penumbra machine.data.penumbraFWHMatIso projected
-    % through the collimator at machine.meta.SCD (which overestimates the
-    % spot, since the measured penumbra includes the lateral electron
-    % transport), and the spectrum from matRad_FluenceSpectrum.fromMachine.
+    % fitted for the pencil beam engine, fluenceType 'dose'), the focal
+    % spot from the penumbra machine.data.penumbraFWHMatIso projected back
+    % through the beamlet collimator (see
+    % matRad_VirtualSourceModel.beamletCollimatorPlanes; this
+    % overestimates the spot, since the measured penumbra includes the
+    % lateral electron transport), and the spectrum from
+    % matRad_FluenceSpectrum.fromMachine.
     %
     % References
     %   [1] Tacke et al, Med. Phys. 33, 1125 (2006)
@@ -88,6 +104,7 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
         fluencePlaneDistance = [] % distance [mm] of the plane of the fluence table from the target, empty: inferred
         fluenceRadius = [] % radii [mm] of the fluence table in its plane, empty: inferred
         fluence = [] % relative planar photon density at fluenceRadius, empty: inferred
+        fluenceType = 'photon' % 'photon' (photon density, spectrum softens off axis) or 'dose' (dose-shaped profile)
         fittedRadius = [] % radius [mm] in the fluence plane up to which the table was fitted, empty: not given
         electronContamination = [] % contamination electrons (see the class description), empty: none
         outputCorrection = [] % struct with fieldSize [mm] and factor (measured / model output factor), empty: none
@@ -150,24 +167,62 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             spectrum = this.electronSpectrumModel;
         end
 
-        function fwhm = getProjectedFocalSpotFWHM(this, collimatorDistance, distance)
-            % FWHM [mm] of the focal spot projected through a collimator
-            % edge at collimatorDistance [mm] into the plane at distance
-            % [mm] from the target, [x y]: the geometric penumbra of the
-            % edge
-            checkBound(this);
-            collimatorDistance = matRad_VirtualSourceModel.checkDistance(collimatorDistance, 'collimatorDistance', false);
-            distance = matRad_VirtualSourceModel.checkDistance(distance, 'distance', false);
-            fwhm = this.focalSpotFWHM * abs(distance - collimatorDistance) / collimatorDistance;
+        function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
+            % Binned photon spectrum at the off-axis angle [deg] or the
+            % reference spectrum (offAxisAngle 'reference'), see
+            % matRad_FluenceSpectrum.getBinnedSpectrum; the reference
+            % spectrum at every angle for fluenceType 'dose'
+            if nargin < 2 || isempty(offAxisAngle)
+                offAxisAngle = 0;
+            end
+            if nargin < 3
+                energyEdges = [];
+            end
+            spectrumModel = this.getSpectrum();
+            if strcmp(this.fluenceType, 'dose')
+                spectrum = spectrumModel.getBinnedSpectrum('reference', energyEdges);
+                spectrum.offAxisAngle = offAxisAngle;
+            else
+                spectrum = spectrumModel.getBinnedSpectrum(offAxisAngle, energyEdges);
+            end
         end
 
-        function phi = getFluence(this, radius, distance)
-            % Relative planar photon density at the radii [mm] in the plane
-            % at distance [mm] from the target, including the blur by the
-            % focal spot
+        function fwhm = getEdgePenumbraFWHM(this, collimatorPlanes, distance)
+            % Geometric penumbra FWHM [mm], [x y], of a collimator edge in
+            % the plane at distance [mm] from the target: the focal spot
+            % projected through the edge
             %
             % call:
-            %   phi = this.getFluence(radius, distance)
+            %   fwhm = this.getEdgePenumbraFWHM(collimatorPlanes, distance)
+            %
+            % input:
+            %   collimatorPlanes:   distance [mm] of a thin edge, or [top
+            %                       bottom] of a thick focused edge (e.g.
+            %                       machine.meta.headGeometry.mlc)
+            %   distance:           distance [mm] of the plane
+            %
+            % A thick edge gives the mean of the magnifications
+            % abs(distance - c) / c of its top and bottom plane c, see the
+            % class description.
+            checkBound(this);
+            collimatorPlanes = matRad_VirtualSourceModel.checkCollimatorPlanes(collimatorPlanes);
+            distance = matRad_VirtualSourceModel.checkDistance(distance, 'distance', false);
+            fwhm = this.focalSpotFWHM * mean(abs(distance - collimatorPlanes) ./ collimatorPlanes);
+        end
+
+        function fwhm = getSourceFWHM(this)
+            % FWHM [mm], [x y], of the focal spot
+            checkBound(this);
+            fwhm = this.focalSpotFWHM;
+        end
+
+        function phi = getFluence(this, x, y, distance)
+            % Relative planar photon density at the points (x, y) [mm] of
+            % the plane at distance [mm] from the target, including the blur
+            % by the focal spot
+            %
+            % call:
+            %   phi = this.getFluence(x, y, distance)
             %
             % The table is projected into the plane (radii scaled with
             % distance / fluencePlaneDistance, the relative values are
@@ -177,14 +232,27 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             % non-round spot is blurred with the mean of its sigmas.
             checkBound(this);
             distance = matRad_VirtualSourceModel.checkDistance(distance, 'distance', false);
-            if ~isnumeric(radius) || any(~isfinite(radius(:))) || any(radius(:) < 0)
+            if ~isnumeric(x) || ~isnumeric(y) || ~isequal(size(x), size(y)) || any(~isfinite([x(:); y(:)]))
                 matRad_cfg = MatRad_Config.instance();
-                matRad_cfg.dispError('The radii of the fluence must be finite and non-negative.');
+                matRad_cfg.dispError('The points of the fluence must be finite coordinates x and y of equal size.');
             end
-            scale = this.fluencePlaneDistance / distance;
-            sigma = mean(this.focalSpotFWHM) / sqrt(8 * log(2)) * abs(distance - this.fluencePlaneDistance) / distance;
-            phi = matRad_VirtualSourceModelTacke.radialGaussianBlur(this.fluenceRadius, this.fluence, double(radius) * scale, sigma, ...
+            radius = sqrt(double(x).^2 + double(y).^2) * this.fluencePlaneDistance / distance;
+            phi = matRad_VirtualSourceModelTacke.radialGaussianBlur(this.fluenceRadius, this.fluence, radius, blurSigma(this, distance), ...
                                                                     this.quadratureStepsPerSigma);
+        end
+
+        function profile = getFluenceProfile(this, distance, spacing)
+            % Radial profile [r, value] of the relative photon fluence in the
+            % plane at distance [mm] from the target (see getFluence): the
+            % projected knots of the table and radii spacing [mm] apart,
+            % up to five sigma of the blur beyond the table
+            checkBound(this);
+            distance = matRad_VirtualSourceModel.checkDistance(distance, 'distance', false);
+            spacing = matRad_VirtualSourceModel.checkDistance(spacing, 'spacing', false);
+            scale = distance / this.fluencePlaneDistance;
+            projected = this.fluenceRadius * scale;
+            radii = unique([projected 0:spacing:projected(end) + 5 * blurSigma(this, distance) * scale]);
+            profile = [radii(:) this.getFluence(radii(:), zeros(numel(radii), 1), distance)];
         end
 
         function factor = getOutputCorrection(this, fieldSize)
@@ -227,25 +295,26 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
                 this.fluenceRadius = machine.data.primaryFluence(:, 1)';
                 this.fluence = machine.data.primaryFluence(:, 2)';
                 this.fluencePlaneDistance = SAD;
-                inferred = [inferred {'fluencePlaneDistance', 'fluenceRadius', 'fluence'}];
-                notes{end + 1} = 'Its fluence is the primary fluence profile of the pencil beam engine in the isocenter plane.';
+                this.fluenceType = 'dose';
+                inferred = [inferred {'fluencePlaneDistance', 'fluenceRadius', 'fluence', 'fluenceType'}];
+                notes{end + 1} = ['Its fluence is the primary fluence profile of the pencil beam engine in the isocenter plane, a dose ' ...
+                                  'profile, so the spectrum does not soften off axis.'];
             end
 
             if isempty(this.focalSpotFWHM)
-                SCD = matRad_getFieldOrDefault(machine.meta, 'SCD', []);
-                if isempty(SCD) || ~(SCD > 0 && SCD < SAD)
-                    matRad_cfg.dispError('The %s needs focalSpotFWHM or machine.meta.SCD (0 < SCD < SAD) to infer it from the penumbra.', ...
-                                         this.name);
+                planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
+                if planes(end) >= SAD
+                    matRad_cfg.dispError('The %s needs focalSpotFWHM or a collimator above the isocenter to infer it from the penumbra.', this.name);
                 end
                 penumbraFWHM = matRad_getFieldOrDefault(machine.data, 'penumbraFWHMatIso', []);
                 if isempty(penumbraFWHM)
                     penumbraFWHM = this.defaultPenumbraFWHM;
                     notes{end + 1} = sprintf('The machine contains no penumbraFWHMatIso, %g mm is assumed.', penumbraFWHM);
                 end
-                this.focalSpotFWHM = penumbraFWHM * SCD / (SAD - SCD) * [1 1];
+                this.focalSpotFWHM = penumbraFWHM / mean((SAD - planes) ./ planes) * [1 1];
                 inferred{end + 1} = 'focalSpotFWHM';
-                notes{end + 1} = sprintf(['Its focal spot of %.3g mm FWHM is the penumbra (%g mm FWHM at the isocenter) projected through ' ...
-                                          'the collimator at SCD %g mm.'], this.focalSpotFWHM(1), penumbraFWHM, SCD);
+                notes{end + 1} = sprintf(['Its focal spot of %.3g mm FWHM is the penumbra (%g mm FWHM at the isocenter) projected back ' ...
+                                          'through the collimator at %s mm.'], this.focalSpotFWHM(1), penumbraFWHM, mat2str(unique(planes)));
             end
 
             % a missing spectrum is reported by getSpectrum, so that engines
@@ -353,6 +422,12 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     % (matRad_findSubclasses)
     methods (Access = private)
 
+        function sigma = blurSigma(this, distance)
+            % Sigma [mm] of the blur of the fluence table by the focal spot,
+            % in the coordinates of the fluence plane
+            sigma = mean(this.focalSpotFWHM) / sqrt(8 * log(2)) * abs(distance - this.fluencePlaneDistance) / distance;
+        end
+
         function checkBound(this)
             % Raises an error if the model was not bound to a machine
             if ~this.isBound
@@ -376,6 +451,9 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
                 matRad_cfg.dispError('The spectrum of the %s must be a spectrum id, struct or object.', this.name);
             end
             validateFluence(this);
+            if ~ischar(this.fluenceType) || ~any(strcmp(this.fluenceType, {'photon', 'dose'}))
+                matRad_cfg.dispError('fluenceType of the %s must be ''photon'' or ''dose''.', this.name);
+            end
             this.fittedRadius = matRad_VirtualSourceModel.checkDistance(this.fittedRadius, 'fittedRadius', true);
             validateElectronContamination(this);
             validateOutputCorrection(this);

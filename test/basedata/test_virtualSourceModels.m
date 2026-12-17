@@ -27,6 +27,8 @@ assertTrue(isempty(model.inferredProperties));
 assertEqual(model.focalSpotFWHM, [1.75 1.75]);
 assertEqual(model.fluencePlaneDistance, 186.3);
 assertEqual(model.spectrum, 'total');
+assertEqual(model.fluenceType, 'photon');
+assertEqual(model.getSourceFWHM(), [1.75 1.75]);
 assertEqual(model.getSpectrum().component, 'total');
 assertEqual(model.getElectronSpectrum().particle, 'electron');
 assertEqual(model.electronContamination.particleRatio, 0.00156);
@@ -34,17 +36,31 @@ assertElementsAlmostEqual(model.fittedRadius * 1000 / model.fluencePlaneDistance
 assertEqual(machine.meta.SCD, 460);
 assertEqual(machine.meta.headGeometry.mlc, [357 460]);
 % the focal spot blurs the table by 7.6 mm FWHM at the isocenter
-assertElementsAlmostEqual(model.getProjectedFocalSpotFWHM(model.fluencePlaneDistance, 1000), 1.75 * (1000 - 186.3) / 186.3 * [1 1], ...
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(model.fluencePlaneDistance, 1000), 1.75 * (1000 - 186.3) / 186.3 * [1 1], ...
                           'relative', 1e-12);
-assertElementsAlmostEqual(model.getProjectedFocalSpotFWHM(460, 1000), 1.75 * 540 / 460 * [1 1], 'relative', 1e-12);
+% penumbra of a thin edge at the SCD, the focused MLC leaf stack and the Y
+% jaws (2.6 and 5.1 mm, as in the pyradvsm forward model)
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(460, 1000), 1.75 * 540 / 460 * [1 1], 'relative', 1e-12);
+planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
+assertEqual(planes, [357 460]);
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, 1000), [2.60 2.60], 'absolute', 0.01);
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(machine.meta.headGeometry.jawsY, 1000), [5.11 5.11], 'absolute', 0.01);
+assertExceptionThrown(@() model.getEdgePenumbraFWHM([460 357], 1000));
 % in its own plane the fluence is the table, below it the blurred table
-assertElementsAlmostEqual(model.getFluence(model.fluenceRadius, model.fluencePlaneDistance), model.fluence, 'absolute', 1e-14);
+zero = zeros(size(model.fluenceRadius));
+assertElementsAlmostEqual(model.getFluence(model.fluenceRadius, zero, model.fluencePlaneDistance), model.fluence, 'absolute', 1e-14);
 r = [0 100 170];
-phi = model.getFluence(r, 1000);
+phi = model.getFluence(r, [0 0 0], 1000);
 assertElementsAlmostEqual(phi, interp1(model.fluenceRadius * 1000 / 186.3, model.fluence, r), 'absolute', 0.01);
+assertElementsAlmostEqual(model.getFluence(r / sqrt(2), r / sqrt(2), 1000), phi, 'relative', 1e-12);
 % the blur lowers the steep fall-off of the table
 rEdge = model.fittedRadius * 1000 / model.fluencePlaneDistance;
-assertTrue(model.getFluence(rEdge, 1000) < interp1(model.fluenceRadius, model.fluence, model.fittedRadius) - 0.02);
+assertTrue(model.getFluence(rEdge, 0, 1000) < interp1(model.fluenceRadius, model.fluence, model.fittedRadius) - 0.02);
+% the radial profile reproduces the fluence and reaches beyond the table
+profile = model.getFluenceProfile(1000, 1);
+assertTrue(max(diff(profile(:, 1))) <= 1 + 1e-12);
+assertTrue(profile(end, 1) > model.fluenceRadius(end) * 1000 / 186.3);
+assertElementsAlmostEqual(interp1(profile(:, 1), profile(:, 2), r), phi, 'absolute', 1e-3);
 % the output correction plays the role of the head scatter factor
 assertEqual(model.getOutputCorrection(100), 1);
 assertElementsAlmostEqual(model.getOutputCorrection([2 45 1000]), [0.976 0.5 * (0.956 + 0.965) 1.019], 'absolute', 1e-12);
@@ -57,36 +73,49 @@ assertEqual(rmfield(struct(model), 'type'), stored);
 
 function test_inferredFromPencilBeamData
 % without source model, the Tacke model is inferred: the fluence is the
-% primary fluence in the isocenter plane and the focal spot the penumbra
-% projected back through the collimator, so that the projected penumbra
-% equals penumbraFWHMatIso
+% primary fluence in the isocenter plane (a dose profile, so the spectrum
+% does not soften off axis) and the focal spot the penumbra projected back
+% through the beamlet collimator, so that the projected penumbra equals
+% penumbraFWHMatIso
 machine = helper_pencilBeamMachine();
 [model, msg] = matRad_VirtualSourceModel.select(machine, [], {'tacke'}, 'test engine');
-assertEqual(sort(model.inferredProperties), sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius'}));
+assertEqual(sort(model.inferredProperties), sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
 assertFalse(isempty(strfind(msg, 'inferred')));
 assertFalse(isempty(strfind(msg, 'generic 6 MV')));
+assertEqual(model.fluenceType, 'dose');
 SAD = machine.meta.SAD;
-SCD = machine.meta.SCD;
-assertElementsAlmostEqual(model.focalSpotFWHM, machine.data.penumbraFWHMatIso * SCD / (SAD - SCD) * [1 1], 'relative', 1e-12);
-assertElementsAlmostEqual(model.getProjectedFocalSpotFWHM(SCD, SAD), machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
+planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
+assertElementsAlmostEqual(model.focalSpotFWHM, machine.data.penumbraFWHMatIso / mean((SAD - planes) ./ planes) * [1 1], 'relative', 1e-12);
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, SAD), machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
 assertEqual(model.fluencePlaneDistance, SAD);
 r = linspace(0, 300, 61);
 profile = machine.data.primaryFluence;
-assertElementsAlmostEqual(model.getFluence(r, SAD), interp1(profile(:, 1), profile(:, 2), r), 'absolute', 1e-14);
+assertElementsAlmostEqual(model.getFluence(r, zeros(size(r)), SAD), interp1(profile(:, 1), profile(:, 2), r), 'absolute', 1e-14);
 assertTrue(isempty(model.electronContamination));
 assertExceptionThrown(@() model.getElectronSpectrum());
+% the dose-shaped fluence has the reference spectrum at every angle
+reference = model.getSpectrum().getReferenceSpectrum();
+assertEqual(model.getBinnedSpectrum(10).fluence, reference.fluence);
+assertEqual(model.getTermaSofteningFactor([0 5 10], [0 100 300]), ones(3));
+% a machine without head geometry uses the thin edge at the SCD
+SCD = machine.meta.SCD;
+noHead = machine;
+noHead.meta = rmfield(noHead.meta, 'headGeometry');
+assertEqual(matRad_VirtualSourceModel.beamletCollimatorPlanes(noHead), [SCD SCD]);
+model = matRad_VirtualSourceModel.fromMachine(noHead, 'tacke');
+assertElementsAlmostEqual(model.focalSpotFWHM, machine.data.penumbraFWHMatIso * SCD / (SAD - SCD) * [1 1], 'relative', 1e-12);
 % without penumbra 5 mm are assumed
 machine.data = rmfield(machine.data, 'penumbraFWHMatIso');
 [model, msg] = matRad_VirtualSourceModel.fromMachine(machine, 'tacke');
-assertElementsAlmostEqual(model.getProjectedFocalSpotFWHM(SCD, SAD), [5 5], 'relative', 1e-12);
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, SAD), [5 5], 'relative', 1e-12);
 assertFalse(isempty(strfind(msg, '5 mm')));
 % given parameters are kept, only the missing ones are inferred
 machine = helper_pencilBeamMachine();
 model = matRad_VirtualSourceModel.create(struct('type', 'tacke', 'focalSpotFWHM', 2), machine);
 assertEqual(model.focalSpotFWHM, [2 2]);
-assertEqual(sort(model.inferredProperties), sort({'fluence', 'fluencePlaneDistance', 'fluenceRadius'}));
-% a machine without SCD or primary fluence cannot infer the model
-noSCD = machine;
+assertEqual(sort(model.inferredProperties), sort({'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
+% a machine without collimator or primary fluence cannot infer the model
+noSCD = noHead;
 noSCD.meta = rmfield(noSCD.meta, 'SCD');
 assertExceptionThrown(@() matRad_VirtualSourceModel.fromMachine(noSCD, 'tacke'));
 noFluence = machine;
@@ -135,7 +164,7 @@ assertExceptionThrown(@() matRad_VirtualSourceModel.create(struct('type', 'tacke
 model = matRad_VirtualSourceModelTacke(struct('focalSpotFWHM', 1));
 assertFalse(model.isBound);
 assertExceptionThrown(@() model.getSpectrum());
-assertExceptionThrown(@() model.getFluence(0, 1000));
+assertExceptionThrown(@() model.getFluence(0, 0, 1000));
 
 function test_invalidParameters
 tacke = @(parameters) matRad_VirtualSourceModelTacke(parameters);
@@ -146,6 +175,7 @@ assertExceptionThrown(@() tacke(struct('fluence', [1 1], 'fluenceRadius', [0 1])
 assertExceptionThrown(@() tacke(struct('fluencePlaneDistance', 100, 'fluenceRadius', [1 2], 'fluence', [1 1])));
 assertExceptionThrown(@() tacke(struct('fluencePlaneDistance', 100, 'fluenceRadius', [0 1], 'fluence', [0 1])));
 assertExceptionThrown(@() tacke(struct('fittedRadius', 0)));
+assertExceptionThrown(@() tacke(struct('fluenceType', 'energy')));
 assertExceptionThrown(@() tacke(struct('electronContamination', struct('spectrum', 'electrons'))));
 assertExceptionThrown(@() tacke(struct('electronContamination', struct('spectrum', 'electrons', 'particleRatio', -1))));
 assertExceptionThrown(@() tacke(struct('outputCorrection', struct('fieldSize', [100 50], 'factor', [1 1]))));
@@ -157,6 +187,27 @@ assertEqual(model.getOutputCorrection([10 100 400]), 0.98 * [1 1 1]);
 machine = helper_genericMachine();
 machine.data.spectra.electronContamination.particle = 'photon';
 assertExceptionThrown(@() matRad_VirtualSourceModel.fromMachine(machine, 'tacke'));
+
+function test_offAxisSoftening
+% the photon fluence of the Generic model belongs to a spectrum that
+% softens off axis: the TERMA per photon falls off axis and with depth
+% relative to the central axis spectrum
+machine = helper_genericMachine();
+model = matRad_VirtualSourceModel.fromMachine(machine, 'tacke');
+angles = atand([0 57 113 226] / 1000);
+factor = model.getTermaSofteningFactor(angles, [0 100 200]);
+assertEqual(size(factor), [4 3]);
+assertEqual(factor(1, :), [1 1 1]);
+assertTrue(all(all(diff(factor, 1, 1) < 0)));
+assertTrue(all(all(diff(factor(2:end, :), 1, 2) < 0)));
+% about the dose error of the pyradvsm water engine without softening
+% (13 % at 113 mm, 20 % at 226 mm in the isocenter plane, depth 15 mm)
+assertElementsAlmostEqual(factor(3:4, 1)', [0.90 0.85], 'absolute', 0.02);
+spectrum = model.getBinnedSpectrum(angles(4));
+assertTrue(sum(spectrum.fluence .* spectrum.energy) < model.getSpectrum().meanEnergy(0));
+% water attenuation of the kernel database
+mu = matRad_FluenceSpectrum.massAttenuation('water', [0.1 1 1.1180 6]);
+assertElementsAlmostEqual(mu, [0.1707 0.07072 sqrt(0.07072 * 0.06323) 0.0277], 'relative', 1e-3);
 
 function test_radialGaussianBlur
 % the blur of a Gaussian table is the Gaussian of the summed variances

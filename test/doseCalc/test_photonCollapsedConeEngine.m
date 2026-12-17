@@ -355,8 +355,9 @@ assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
 
 function test_sourceModelOfMachine
 % the Generic machine has a Tacke model: the bixel edges are blurred by the
-% focal spot projected through the collimator, the TERMA follows its
-% fluence in the isocenter plane and the kernel uses its spectrum
+% focal spot projected through the MLC leaf stack, the TERMA follows its
+% fluence in the isocenter plane and the off-axis softening of its
+% spectrum, and the kernel uses its reference spectrum
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
 machine = matRad_loadMachine(pln);
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
@@ -365,11 +366,15 @@ model = engine.activeSourceModel;
 assertTrue(isa(model, 'matRad_VirtualSourceModelTacke'));
 assertTrue(isempty(model.inferredProperties));
 SAD = machine.meta.SAD;
-SCD = machine.meta.SCD;
-assertElementsAlmostEqual(engine.penumbraFWHM, model.focalSpotFWHM * (SAD - SCD) / SCD, 'relative', 1e-12);
-r = engine.fluenceProfile(:, 1);
-assertElementsAlmostEqual(engine.fluenceProfile(:, 2), model.getFluence(r, SAD), 'relative', 1e-12);
-assertTrue(r(end) >= model.fluenceRadius(end) * SAD / model.fluencePlaneDistance);
+mlc = machine.meta.headGeometry.mlc;
+magnification = mean((SAD - mlc) ./ mlc);
+assertElementsAlmostEqual(engine.penumbraFWHM, model.focalSpotFWHM * magnification, 'relative', 1e-12);
+assertElementsAlmostEqual(engine.fluenceProfile, model.getFluenceProfile(SAD, 1), 'relative', 1e-12);
+softening = engine.termaSoftening;
+assertFalse(isempty(softening));
+assertTrue(softening.radius(end) >= engine.fluenceProfile(end, 1));
+expected = model.getTermaSofteningFactor(atand(softening.radius([1 end]) / SAD), softening.depth([1 end]));
+assertElementsAlmostEqual(softening.factor([1 end], [1 end]), expected, 'relative', 1e-12);
 reference = model.getSpectrum().getReferenceSpectrum();
 assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, reference.fluence, 'relative', 1e-12);
 assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.supportedSourceModels, {'tacke'});
@@ -384,8 +389,38 @@ assertFalse(isempty(strfind(msg, 'noSuchModel')));
 pln.propDoseCalc.sourceModel = struct('type', 'tacke', 'focalSpotFWHM', [1 3]);
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
-assertElementsAlmostEqual(engine.penumbraFWHM, [1 3] * (SAD - SCD) / SCD, 'relative', 1e-12);
-assertEqual(engine.activeSourceModel.inferredProperties, {'fluence', 'fluencePlaneDistance', 'fluenceRadius'});
+assertElementsAlmostEqual(engine.penumbraFWHM, [1 3] * magnification, 'relative', 1e-12);
+assertEqual(sort(engine.activeSourceModel.inferredProperties), sort({'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
+% the inferred dose-shaped fluence is not softened again
+assertTrue(isempty(engine.termaSoftening));
+
+function test_offAxisSofteningOfTerma
+% the TERMA of an off-axis ray is scaled with the softening factor of its
+% spectrum, compared to the same model with a dose-shaped fluence table
+[ct, cst, pln] = helper_waterBox(24, 6, 4, 12);
+pln.propStf.isoCenter = pln.propStf.isoCenter + [60 0 0];
+stf = matRad_generateStf(ct, cst, pln);
+rayPos = vertcat(stf.ray.rayPos_bev);
+[rRay, j] = max(sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2));
+stf.ray = stf.ray(j);
+stf.numOfRays = 1;
+stf.totalNumOfBixels = 1;
+stf.numOfBixelsPerRay = 1;
+machine = matRad_loadMachine(pln);
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+dose = engine.calcDoseForward(ct, cst, stf, 1);
+pln.propDoseCalc.sourceModel = machine.data.sourceModels.tacke;
+pln.propDoseCalc.sourceModel.type = 'tacke';
+pln.propDoseCalc.sourceModel.fluenceType = 'dose';
+engineDose = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+doseShaped = engineDose.calcDoseForward(ct, cst, stf, 1);
+assertTrue(isempty(engineDose.termaSoftening));
+ix = doseShaped.physicalDose > 0.1 * max(doseShaped.physicalDose(:));
+ratio = dose.physicalDose(ix) ./ doseShaped.physicalDose(ix);
+softening = engine.termaSoftening;
+bounds = interp1(softening.radius, softening.factor, rRay);
+assertTrue(all(ratio > min(bounds) - 1e-3 & ratio < max(bounds) + 1e-3));
+assertTrue(max(ratio) - min(ratio) > 1e-3);
 
 function test_sourceModelInferredFromPencilBeamData
 % a Tacke model without parameters is inferred from the pencil beam data:
@@ -395,7 +430,9 @@ machine = matRad_loadMachine(pln);
 pln.propDoseCalc.sourceModel = struct('type', 'tacke');
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
-assertEqual(sort(engine.activeSourceModel.inferredProperties), sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius'}));
+assertEqual(sort(engine.activeSourceModel.inferredProperties), ...
+            sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
+assertTrue(isempty(engine.termaSoftening));
 assertElementsAlmostEqual(engine.penumbraFWHM, machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
 profile = machine.data.primaryFluence;
 assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluenceProfile(:, 2), profile(:, 1)), profile(:, 2), 'absolute', 1e-14);

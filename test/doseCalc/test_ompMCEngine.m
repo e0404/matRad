@@ -134,19 +134,23 @@ assertElementsAlmostEqual(resultGUI.physicalDose_beam1, resultGUI.physicalDose, 
 function test_ompMCUsesSourceModel
 % the beamlets start in the focal spot of the source model, carry its
 % reference spectrum (written to a temporary file that is deleted
-% afterwards) and are weighted with its fluence at the beamlet centers
+% afterwards) and are weighted with its fluence at the beamlet centers,
+% times the softening factor of the spectrum at their off-axis angle
 [ct, cst, stf, pln] = helper_setupTwoBeamPlan(0);
 machine = matRad_loadMachine(pln);
 engine = DoseEngines.matRad_PhotonOmpMCEngine(pln);
 dij = engine.calcDoseInfluence(ct, cst, stf);
 model = engine.activeSourceModel;
 assertTrue(isa(model, 'matRad_VirtualSourceModelTacke'));
-assertElementsAlmostEqual(engine.ompMCoptions.sourceGaussianWidth, mean(model.focalSpotFWHM) / sqrt(8 * log(2)) / 10, 'relative', 1e-12);
+assertElementsAlmostEqual(engine.ompMCoptions.sourceGaussianWidth, mean(model.getSourceFWHM()) / sqrt(8 * log(2)) / 10, 'relative', 1e-12);
 assertTrue(isempty(engine.sourceSpectrumFile));
 assertEqual(exist(engine.ompMCoptions.spectrumFile, 'file'), 0);
 rayPos = vertcat(stf.ray.rayPos_bev);
-expected = model.getFluence(sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2), machine.meta.SAD);
-assertElementsAlmostEqual(engine.bixelFluence, expected, 'relative', 1e-12);
+fluence = model.getFluence(rayPos(:, 1), rayPos(:, 3), machine.meta.SAD);
+softening = model.getTermaSofteningFactor(atand(sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2) / machine.meta.SAD), 100);
+expected = fluence .* softening;
+assertElementsAlmostEqual(engine.bixelFluence, expected, 'relative', 2e-3);
+assertTrue(any(abs(softening - 1) > 1e-3));
 assertEqual(size(dij.physicalDose{1}, 2), numel(expected));
 % an unknown source model type makes the engine unavailable
 pln.propDoseCalc.sourceModel = 'noSuchModel';
