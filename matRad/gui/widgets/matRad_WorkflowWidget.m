@@ -618,8 +618,11 @@ classdef matRad_WorkflowWidget < matRad_Widget
 
                 % change isocenter if that was changed and do _not_ recreate steering
                 % information
-                for i = 1:numel(pln.propStf.gantryAngles)
-                    stf(i).isoCenter = pln.propStf.isoCenter(i, :);
+                % (not applicable to brachytherapy, which has no beams / isocenter)
+                if ~strcmp(pln.radiationMode, 'brachy') && isfield(pln.propStf, 'gantryAngles') && isfield(pln.propStf, 'isoCenter')
+                    for i = 1:numel(pln.propStf.gantryAngles)
+                        stf(i).isoCenter = pln.propStf.isoCenter(i, :);
+                    end
                 end
 
                 resultGUIreCalc = matRad_calcDoseForward(ct, cst, stf, pln, resultGUI.w);
@@ -696,7 +699,12 @@ classdef matRad_WorkflowWidget < matRad_Widget
                     radMode = pln.radiationMode;
                     fractions = pln.numOfFractions;
 
-                    saveString = sprintf('%s_%dbeams_%dfrac', radMode, numOfBeams, fractions);
+                    if strcmp(radMode, 'brachy')
+                        numOfNeedles = evalin('base', 'stf(1).numOfNeedles');
+                        saveString = sprintf('%s_%s_%dneedles_%dfrac', radMode, pln.machine, numOfNeedles, fractions);
+                    else
+                        saveString = sprintf('%s_%dbeams_%dfrac', radMode, numOfBeams, fractions);
+                    end
                 catch
                     saveString = datestr(now, 'mmddyyHHMM');
                 end

@@ -39,6 +39,13 @@ if ~isfield(pln, 'propStf')
     return
 end
 
+%% brachytherapy has no beams but needles through a template
+if (isfield(pln, 'radiationMode') && strcmp(pln.radiationMode, 'brachy')) || ...
+        (isfield(stf, 'radiationMode') && strcmp(stf(1).radiationMode, 'brachy'))
+    [allMatch, msg] = matRad_comparePlnStfBrachy(pln, stf);
+    return
+end
+
 %% compare gantry angles in  stf and pln
 stfGantryAngles = [stf.gantryAngle];
 if ~isfield(pln.propStf, 'gantryAngles') || numel(stfGantryAngles) ~= numel(pln.propStf.gantryAngles) || ... % different size
@@ -90,6 +97,49 @@ for i = 1:numel(pln.propStf.gantryAngles)
     if size(isoCenter, 1) ~= numel(stf) || any(stf(i).isoCenter - isoCenter(i, :) ~= 0)
         allMatch = false;
         msg = 'Isocenters do not match';
+        return
+    end
+end
+
+end
+
+function [allMatch, msg] = matRad_comparePlnStfBrachy(pln, stf)
+% compares pln and stf for brachytherapy (needles / seeds instead of beams)
+
+allMatch = true;
+msg = [];
+
+if ~isfield(pln, 'radiationMode') || ~isfield(stf, 'radiationMode') || ~strcmp(stf(1).radiationMode, pln.radiationMode)
+    allMatch = false;
+    msg = 'Radiation mode does not match';
+    return
+end
+
+% needle geometry
+if isfield(pln.propStf, 'needle') && isfield(pln.propStf.needle, 'seedsNo')
+    if ~isfield(stf, 'numOfSeedsPerNeedle') || stf(1).numOfSeedsPerNeedle ~= pln.propStf.needle.seedsNo
+        allMatch = false;
+        msg = 'Number of seeds per needle does not match';
+        return
+    end
+end
+
+if isfield(pln.propStf, 'needle') && isfield(pln.propStf.needle, 'seedDistance') && isfield(stf, 'seedPoints') && stf(1).numOfSeedsPerNeedle > 1
+    % seedPoints are ordered seed-wise (all needles' first seed, then all second seeds, ...)
+    numNeedles = stf(1).numOfNeedles;
+    stfSeedDistance = abs(stf(1).seedPoints.z(numNeedles + 1) - stf(1).seedPoints.z(1));
+    if abs(stfSeedDistance - pln.propStf.needle.seedDistance) > 1e-6
+        allMatch = false;
+        msg = 'Seed distance does not match';
+        return
+    end
+end
+
+% template grid distance
+if isfield(pln.propStf, 'bixelWidth') && isfield(stf, 'bixelWidth')
+    if ~isequal(stf(1).bixelWidth, pln.propStf.bixelWidth)
+        allMatch = false;
+        msg = 'Template grid distance does not match';
         return
     end
 end
