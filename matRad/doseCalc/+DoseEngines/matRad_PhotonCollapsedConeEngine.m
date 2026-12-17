@@ -44,11 +44,13 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   The beam is taken from the virtual source model: the TERMA follows
     %   its fluence in the isocenter plane (blurred by the focal spot) and
     %   the TERMA of its spectrum at the off-axis angle of each ray, relative
-    %   to the reference spectrum (getTermaSofteningFactor); each bixel edge
-    %   is blurred by the focal spot projected through the MLC leaf stack
-    %   (machine.meta.headGeometry.mlc, else the collimator at
-    %   machine.meta.SCD, see matRad_VirtualSourceModel.beamletCollimatorPlanes),
-    %   and the kernel uses the reference spectrum. The electron
+    %   to the central axis spectrum (getTermaSofteningFactor); each bixel
+    %   edge is blurred by the focal spot projected through the MLC leaf
+    %   stack (machine.meta.headGeometry.mlc, else the collimator at
+    %   machine.meta.SCD), combined with the blur of the leaf shape
+    %   (machine.meta.headGeometry.mlcEdgeBlurFWHM, see
+    %   matRad_VirtualSourceModel.getBeamletEdgeFWHM), and the kernel uses
+    %   the reference spectrum. The electron
     %   contamination and the output correction of a model are not applied
     %   (a dose influence matrix has no field size for the output
     %   correction). A Tacke model inferred from a machine without source
@@ -246,7 +248,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 matRad_cfg.dispInfo('%s\n', msg);
             end
             SAD = this.machine.meta.SAD;
-            this.penumbraFWHM = model.getEdgePenumbraFWHM(matRad_VirtualSourceModel.beamletCollimatorPlanes(this.machine), SAD);
+            this.penumbraFWHM = model.getBeamletEdgeFWHM(this.machine, SAD);
             this.fluenceProfile = model.getFluenceProfile(SAD, this.fluenceProfileSpacing);
 
             radius = 0:this.softeningRadiusSpacing:this.fluenceProfile(end, 1) + this.softeningRadiusSpacing;

@@ -46,6 +46,20 @@ assertEqual(planes, [357 460]);
 assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, 1000), [2.60 2.60], 'absolute', 0.01);
 assertElementsAlmostEqual(model.getEdgePenumbraFWHM(machine.meta.headGeometry.jawsY, 1000), [5.11 5.11], 'absolute', 0.01);
 assertExceptionThrown(@() model.getEdgePenumbraFWHM([460 357], 1000));
+% the beamlet edges add the blur of the leaf ends (x) in quadrature
+assertEqual(matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine), [3.5 0]);
+fwhm = model.getBeamletEdgeFWHM(machine, 1000);
+assertElementsAlmostEqual(fwhm, sqrt(model.getEdgePenumbraFWHM(planes, 1000).^2 + [3.5 0].^2), 'relative', 1e-12);
+assertElementsAlmostEqual(fwhm, [4.36 2.60], 'absolute', 0.01);
+assertElementsAlmostEqual(model.getBeamletEdgeFWHM(machine, 500), ...
+                          sqrt(model.getEdgePenumbraFWHM(planes, 500).^2 + [1.75 0].^2), 'relative', 1e-12);
+noBlur = machine;
+noBlur.meta.headGeometry = rmfield(noBlur.meta.headGeometry, 'mlcEdgeBlurFWHM');
+assertEqual(model.getBeamletEdgeFWHM(noBlur, 1000), model.getEdgePenumbraFWHM(planes, 1000));
+noBlur.meta.headGeometry.mlcEdgeBlurFWHM = 2;
+assertEqual(matRad_VirtualSourceModel.beamletEdgeBlurFWHM(noBlur), [2 2]);
+noBlur.meta.headGeometry.mlcEdgeBlurFWHM = -1;
+assertExceptionThrown(@() matRad_VirtualSourceModel.beamletEdgeBlurFWHM(noBlur));
 % in its own plane the fluence is the table, below it the blurred table
 zero = zeros(size(model.fluenceRadius));
 assertElementsAlmostEqual(model.getFluence(model.fluenceRadius, zero, model.fluencePlaneDistance), model.fluence, 'absolute', 1e-14);

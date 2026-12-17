@@ -45,6 +45,9 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
     %   relative to the central axis spectrum, the correction of engines
     %   that transport a single spectrum
     % - getEdgePenumbraFWHM: geometric penumbra of a collimator edge
+    % - getBeamletEdgeFWHM: penumbra of the beamlet edges, the projected
+    %   focal spot combined with the blur of the leaf shape of the machine
+    %   (beamletEdgeBlurFWHM)
     % - getSourceFWHM: width of the source for Monte Carlo codes that
     %   sample a single Gaussian source
     %
@@ -169,6 +172,23 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             end
             msg = this.completeFromMachine(machine);
             this.isBound = true;
+        end
+
+        function fwhm = getBeamletEdgeFWHM(this, machine, distance)
+            % Penumbra FWHM [mm], [x y], of the beamlet edges of a machine in
+            % the plane at distance [mm] from the source
+            %
+            % call:
+            %   fwhm = this.getBeamletEdgeFWHM(machine, distance)
+            %
+            % The focal spot projected through the beamlet collimator
+            % (getEdgePenumbraFWHM with beamletCollimatorPlanes) is convolved
+            % with the Gaussian blur of the leaf shape (beamletEdgeBlurFWHM,
+            % given at the isocenter and scaled with distance / SAD), so the
+            % widths add in quadrature.
+            planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
+            blur = matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine) * distance / machine.meta.SAD;
+            fwhm = sqrt(this.getEdgePenumbraFWHM(planes, distance).^2 + blur.^2);
         end
 
         function factor = getTermaSofteningFactor(this, offAxisAngles, depths)
@@ -414,6 +434,36 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
                 matRad_cfg.dispError('The machine needs machine.meta.SCD or machine.meta.headGeometry.mlc for the collimator of the beamlets.');
             end
             planes = matRad_VirtualSourceModel.checkCollimatorPlanes(planes);
+        end
+
+        function blur = beamletEdgeBlurFWHM(machine)
+            % Gaussian blur FWHM [mm], [x y], of the beamlet edges at the
+            % isocenter caused by the shape of the leaves
+            % (machine.meta.headGeometry.mlcEdgeBlurFWHM: leaf ends in x,
+            % leaf sides in y; a scalar applies to both), [0 0] if not given
+            %
+            % call:
+            %   blur = matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine)
+            %
+            % It approximates the transmission ramp across rounded or
+            % curved leaf ends, which a focused edge lacks, by a Gaussian
+            % that is added in quadrature to the projected focal spot. The
+            % geometric treatment traces rays from the focal spot through
+            % the leaf profile (Tacke et al, Med. Phys. 33, 1125 (2006);
+            % Fippel, Med. Phys. 30, 301 (2003)).
+            blur = [];
+            if isfield(machine.meta, 'headGeometry') && isstruct(machine.meta.headGeometry) && ...
+                    isfield(machine.meta.headGeometry, 'mlcEdgeBlurFWHM')
+                blur = machine.meta.headGeometry.mlcEdgeBlurFWHM;
+            end
+            if isempty(blur)
+                blur = [0 0];
+            end
+            if ~(isnumeric(blur) && any(numel(blur) == [1 2]) && isreal(blur) && all(isfinite(blur(:)) & blur(:) >= 0))
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('machine.meta.headGeometry.mlcEdgeBlurFWHM must hold one or two non-negative widths [mm].');
+            end
+            blur = double(blur(:)') .* [1 1];
         end
 
         function planes = checkCollimatorPlanes(planes)

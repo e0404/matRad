@@ -355,7 +355,8 @@ assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
 
 function test_sourceModelOfMachine
 % the Generic machine has a Tacke model: the bixel edges are blurred by the
-% focal spot projected through the MLC leaf stack, the TERMA follows its
+% focal spot projected through the MLC leaf stack and, at the leaf ends,
+% by the leaf shape, the TERMA follows its
 % fluence in the isocenter plane and the off-axis softening of its
 % spectrum, and the kernel uses its reference spectrum
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
@@ -368,7 +369,9 @@ assertTrue(isempty(model.inferredProperties));
 SAD = machine.meta.SAD;
 mlc = machine.meta.headGeometry.mlc;
 magnification = mean((SAD - mlc) ./ mlc);
-assertElementsAlmostEqual(engine.penumbraFWHM, model.focalSpotFWHM * magnification, 'relative', 1e-12);
+blur = machine.meta.headGeometry.mlcEdgeBlurFWHM;
+assertElementsAlmostEqual(engine.penumbraFWHM, sqrt((model.focalSpotFWHM * magnification).^2 + blur.^2), 'relative', 1e-12);
+assertTrue(engine.penumbraFWHM(1) > engine.penumbraFWHM(2));
 assertElementsAlmostEqual(engine.fluenceProfile, model.getFluenceProfile(SAD, 1), 'relative', 1e-12);
 softening = engine.termaSoftening;
 assertFalse(isempty(softening));
@@ -389,7 +392,7 @@ assertFalse(isempty(strfind(msg, 'noSuchModel')));
 pln.propDoseCalc.sourceModel = struct('type', 'tacke', 'focalSpotFWHM', [1 3]);
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
-assertElementsAlmostEqual(engine.penumbraFWHM, [1 3] * magnification, 'relative', 1e-12);
+assertElementsAlmostEqual(engine.penumbraFWHM, sqrt(([1 3] * magnification).^2 + blur.^2), 'relative', 1e-12);
 assertEqual(sort(engine.activeSourceModel.inferredProperties), sort({'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
 % the inferred dose-shaped fluence is not softened again
 assertTrue(isempty(engine.termaSoftening));
@@ -424,7 +427,8 @@ assertTrue(max(ratio) - min(ratio) > 1e-3);
 
 function test_sourceModelInferredFromPencilBeamData
 % a Tacke model without parameters is inferred from the pencil beam data:
-% it reproduces their primary fluence and penumbra
+% it reproduces their primary fluence and penumbra (plus the blur of the
+% leaf ends of the machine in x)
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
 machine = matRad_loadMachine(pln);
 pln.propDoseCalc.sourceModel = struct('type', 'tacke');
@@ -433,7 +437,8 @@ engine.calcDoseInfluence(ct, cst, stf);
 assertEqual(sort(engine.activeSourceModel.inferredProperties), ...
             sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
 assertTrue(isempty(engine.termaSoftening));
-assertElementsAlmostEqual(engine.penumbraFWHM, machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
+assertElementsAlmostEqual(engine.penumbraFWHM, sqrt(machine.data.penumbraFWHMatIso^2 + machine.meta.headGeometry.mlcEdgeBlurFWHM.^2), ...
+                          'relative', 1e-12);
 profile = machine.data.primaryFluence;
 assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluenceProfile(:, 2), profile(:, 1)), profile(:, 2), 'absolute', 1e-14);
 r = linspace(0, profile(end, 1), 777)';
