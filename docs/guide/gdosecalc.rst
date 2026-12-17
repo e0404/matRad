@@ -99,7 +99,7 @@ For each bixel the engine
 
 For forward dose calculations with the default ``kernelSettings.tilt = 'beam'`` all bixels of a beam share the cone directions and the transport lattice. Since the transport is linear in the TERMA, the engine then accumulates the weighted TERMA of all bixels of a beam and runs a single transport per beam (``beamForward``, default *true*), which is much faster than the bixel by bixel calculation. Without the lateral cut-offs the result equals the dose influence matrix times the weights; with the cut-offs the beam level dose additionally contains the scatter of each bixel beyond ``scatterCutOff``.
 
-The kernel data is split into machine independent physics data and the beam quality of the machine. The kernel database ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat`` contains monoenergetic energy deposition kernels in water, computed with EGSnrc/EDKnrc for 18 energies between 0.1 and 25 MeV (covering nominal energies up to 25 MV), and the mass attenuation coefficients of water; the scripts that generate it are in ``tools/collapsedConeKernels``. At initialization the engine combines the monoenergetic kernels with the TERMA weights of the photon energy spectrum (``machine.data.energySpectrum`` or ``pln.propDoseCalc.energySpectrum``, :func:`matRad_combineCollapsedConeKernel`) and fits the polyenergetic kernel per polar bin with one exponential for the primary and one for the scatter component (:func:`matRad_fitCollapsedConeKernel`). The fit starts at half the smallest voxel size of the dose grid, since energy deposited closer to the interaction point stays in the source voxel. The fitted kernel is derived data and is cached by :func:`matRad_getCollapsedConeKernel` for identical database, spectrum and fit settings. Machines without spectrum and a nominal energy of 6 MV currently use the Mohan 6 MV spectrum shipped with ompMC; spectral bins outside the energy range of the database use the kernel of the closest energy, with a warning if they carry more than 1 % of the TERMA.
+The kernel data is split into machine independent physics data and the beam quality of the machine. The kernel database ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat`` contains monoenergetic energy deposition kernels in water, computed with EGSnrc/EDKnrc for 18 energies between 0.1 and 25 MeV (covering nominal energies up to 25 MV), and the mass attenuation coefficients of water; the scripts that generate it are in ``tools/collapsedConeKernels``. At initialization the engine combines the monoenergetic kernels with the TERMA weights of the reference photon energy spectrum (``machine.data.energySpectrum`` or ``pln.propDoseCalc.energySpectrum``, given as tabulated histogram or as analytical spectrum of Fippel et al. or Ali and Rogers, see :class:`matRad_FluenceSpectrum` and the photon base data documentation; the reference spectrum averages a spectrum with off-axis softening over the central 100 cm² at 100 cm; :func:`matRad_combineCollapsedConeKernel`) and fits the polyenergetic kernel per polar bin with one exponential for the primary and one for the scatter component (:func:`matRad_fitCollapsedConeKernel`). The fit starts at half the smallest voxel size of the dose grid, since energy deposited closer to the interaction point stays in the source voxel. The fitted kernel is derived data and is cached by :func:`matRad_getCollapsedConeKernel` for identical database, spectrum and fit settings. ``photons_Generic.mat`` contains the spectrum of the focal photons of a 6 MV beam; other machines without spectrum use a generic spectrum of their nominal energy between 4 and 25 MV, interpolated from the published fits of Ali and Rogers (``matRad_PhotonSpectrumAliRogers.fromNominalEnergy``, flattened or flattening filter free according to ``machine.data.hasFlatteningFilter``); spectral bins outside the energy range of the database use the kernel of the closest energy, with a warning if they carry more than 1 % of the TERMA.
 
 The absolute dose is normalized at initialization so that the broad field central axis depth dose in water matches the analytical depth dose of the SVD pencil beam base data of the machine at ``normalizationDepth``. With ``hardeningCorrection`` (default) the TERMA uses the effective attenuation :math:`\mu(d) = \mu_0 / (1 + \beta d)` of the radiological depth :math:`d`, with :math:`\mu_0` and :math:`\beta` fitted to the same machine depth dose between 10 and 300 mm, which approximates the spectral hardening of the beam.
 
@@ -222,7 +222,7 @@ For brachytherapy (``pln.radiationMode = 'brachy'``), matRad calculates the dose
 Seed geometry
 ^^^^^^^^^^^^^
 
-:class:`matRad_StfGeneratorBrachy` places a needle template at the lower end of the target and distributes the seeds equidistantly along the needles. All needles, and therefore all seed axes, point in positive z direction.
+:class:`matRad_StfGeneratorBrachy` places a needle template at the lower end of the target and distributes the seeds equidistantly along the needles. All needles, and therefore all seed axes, point in positive z direction. There are no beams, rays or an isocenter; each seed takes the role of a bixel.
 
 Dose calculation algorithm
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -264,9 +264,11 @@ Property                                       Default             Description
 ``pln.propStf.needle.seedsNo``                 6                   number of seeds per needle
 ``pln.propStf.bixelWidth``                     5                   spacing of the template grid in [mm]
 ``pln.propStf.template.type``                  ``'checkerboard'``  ``'checkerboard'`` or ``'manual'`` (requires ``template.activeNeedles``)
+``pln.propStf.template.activeNeedles``         --                  logical needle mask of a ``'manual'`` template
+``pln.propStf.template.root``                  --                  template position in world coordinates, see below
 ``pln.propDoseCalc.TG43approximation``         ``'2D'``            ``'1D'`` or ``'2D'`` formalism
 ``pln.propDoseCalc.DistanceCutoff``            130                 largest distance between seed and voxel in [mm]
-``pln.propDoseCalc.doseGrid.resolution``       5                   resolution of the dose grid in x, y and z direction in [mm]
+``pln.propDoseCalc.doseGrid.resolution``       matRad default      resolution of the dose grid in x, y and z direction in [mm]
 =============================================  ==================  ======================================================================
 
 .. code-block:: matlab
@@ -276,12 +278,15 @@ Property                                       Default             Description
     pln.numOfFractions = 1;
     pln.propStf.needle.seedDistance = 10;       % [mm]
     pln.propStf.needle.seedsNo = 6;
+    pln.propStf.template.root = matRad_getTemplateRoot(ct, cst);
     pln.propDoseCalc.engine = 'TG43';
     pln.propDoseCalc.DistanceCutoff = 100;      % [mm]
 
-.. note::
+The template position ``pln.propStf.template.root`` can be obtained from the target with :func:`matRad_getTemplateRoot`.
 
-    The dose influence matrix is currently always calculated with the 2D formalism, also if ``'1D'`` is requested. The 1D formalism is available through :meth:`DoseEngines.matRad_TG43BrachyEngine.getDoseRate1D_poly`.
+The base data of the machine has to provide the data of the selected formalism: the bundled ``brachy_HDR`` machine contains the 2D data only, ``brachy_LDR`` supports both formalisms.
+
+As for the other engines, dose is only computed for dose grid points inside the structures of the ``cst`` and the dose influence matrix is stored sparse. Since each seed contributes dose to all points within ``DistanceCutoff``, a coarser dose grid or a smaller cutoff reduces memory consumption and computation time considerably.
 
 Approximations
 ^^^^^^^^^^^^^^

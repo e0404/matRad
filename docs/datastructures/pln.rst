@@ -124,7 +124,7 @@ The following properties of the pln struct can additionally be adjusted. If they
 
 **pln.propDoseCalc.doseGrid.resolution**
 
-    Specifies the resolution for the dose calculation. Default: x direction: *3* mm, y direction: *3* mm, z direction: *3* mm (*5* mm in all directions for brachytherapy).
+    Specifies the resolution for the dose calculation. Default: x direction: *3* mm, y direction: *3* mm, z direction: *3* mm.
     The dose grid is centered on the CT and covers it completely: the number of dose voxels along each axis is the smallest one that spans the CT volume (``ceil(numel(ct.x) * ct.resolution.x / doseGrid.resolution.x)`` in x direction, analogously for y and z).
     If the extent of the CT is not a multiple of the dose grid resolution, the outermost dose voxels therefore reach slightly beyond the CT, and data is resampled between the grids using the nearest edge value outside of the voxel centers.
     If the dose grid resolution equals the CT resolution along an axis, the dose grid is identical to the CT grid along this axis.
@@ -173,7 +173,7 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
 
 **pln.propDoseCalc.energySpectrum**
 
-    Photon energy spectrum used to combine the kernels, as struct with the bin centers ``energy`` [MeV] and the relative ``fluence`` per bin, or as EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum and a nominal energy of 6 MV currently use the 6 MV spectrum of ompMC (``thirdParty/ompMC/spectra/mohan6.spectrum``).
+    Photon energy spectrum whose reference spectrum (average over the reference field) is used to combine the kernels: a photon spectrum object (:class:`matRad_FluenceSpectrum`), a struct as described for ``machine.data.energySpectrum`` in the photon base data, or an EGSnrc spectrum file. Default: empty, i.e. ``machine.data.energySpectrum``. Machines without spectrum use the generic Ali-Rogers spectrum of their nominal energy (4 to 25 MV, with or without flattening filter according to ``machine.data.hasFlatteningFilter``), see :ref:`photon_energy_spectra`.
 
 **pln.propDoseCalc.beamForward**
 

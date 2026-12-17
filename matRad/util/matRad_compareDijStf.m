@@ -30,6 +30,15 @@ function [allMatch, msg] = matRad_compareDijStf(dij, stf)
 allMatch = true;
 msg = [];
 
+%% brachytherapy: no rays / beams, compare number of seeds
+if isfield(stf, 'radiationMode') && strcmp(stf(1).radiationMode, 'brachy')
+    if ~isfield(dij, 'totalNumOfBixels') || dij.totalNumOfBixels ~= sum([stf.totalNumOfBixels])
+        msg = 'Number of seeds do not match';
+        allMatch = false;
+    end
+    return
+end
+
 %% compare number of rays per beam in dij and stf
 stf_RaysPerBeam = [stf.numOfRays];
 if numel(stf_RaysPerBeam) ~= numel(dij.numOfRaysPerBeam) || ... % different size

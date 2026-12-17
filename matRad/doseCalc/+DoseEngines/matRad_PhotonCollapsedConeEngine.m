@@ -26,8 +26,9 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - scatterCutOff: lateral margin [mm] of the transport sub-volume around the TERMA of each bixel; dose is stored
     %     within max(geometricLateralCutOff, scatterCutOff) around each ray
     %   - normalizationDepth: depth [mm] of the absolute dose normalization
-    %   - energySpectrum: photon energy spectrum (struct with the fields energy [MeV] and fluence, or an EGSnrc spectrum
-    %     file). Default: empty, i.e. machine.data.energySpectrum
+    %   - energySpectrum: photon energy spectrum, see matRad_FluenceSpectrum.create (spectrum object, struct with a type
+    %     and its parameters, struct with energy [MeV] and fluence, or EGSnrc spectrum file). Default: empty, i.e.
+    %     machine.data.energySpectrum
     %   - useMex: use the compiled transport if available
     %   - numThreads: number of OpenMP threads of the mex file (0 = default)
     %   - hardeningCorrection: use the depth dependent effective attenuation mu0 / (1 + beta d) of the TERMA, with mu0
@@ -38,9 +39,11 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   - dijSampling: sampling parameters, see matRad_sampleDij
     %
     %   The polyenergetic kernel is built from the kernel database and the
-    %   energy spectrum of the machine (TERMA weighted) and fitted per polar
-    %   bin, with the smallest fitted radius at half the smallest dose grid
-    %   voxel size. The fit is cached by matRad_getCollapsedConeKernel.
+    %   reference spectrum of the machine (TERMA weighted; the average over
+    %   the reference field, see matRad_FluenceSpectrum.getReferenceSpectrum)
+    %   and fitted per polar bin, with the smallest fitted radius at half the
+    %   smallest dose grid voxel size. The fit is cached by
+    %   matRad_getCollapsedConeKernel.
     %
     %   Limitations: the spectral hardening of the TERMA is approximated by a
     %   depth dependent effective attenuation coefficient (no off-axis
@@ -77,7 +80,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         kernelSettings % struct with the kernel and cone settings, see the class description and defaultKernelSettings
         scatterCutOff = 150 % lateral margin [mm] of the transport sub-volume around the TERMA of each bixel
         normalizationDepth = 100 % depth [mm] of the absolute dose normalization to the machine depth dose
-        energySpectrum = [] % photon energy spectrum (struct or EGSnrc spectrum file), empty: machine.data.energySpectrum
+        energySpectrum = [] % photon energy spectrum (see matRad_FluenceSpectrum.create), empty: machine.data.energySpectrum
         useMex = true % use the compiled transport matRad_collapsedConeMex if available
         numThreads = 0 % number of OpenMP threads of the mex file, 0 uses the OpenMP default
         enableDijSampling = true % enable the lateral sampling of the dose influence matrix
@@ -91,6 +94,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     properties (SetAccess = protected, GetAccess = public)
         kernel % fitted kernel (polar bins, A, a, B, b) used for the transport
         kernelSpectrumInfo % TERMA weighting of the energy spectrum used to build the kernel
+        spectrumModel % photon fluence spectrum object (matRad_FluenceSpectrum) of the dose calculation
         normalizationFactor % absolute dose normalization factor
         penumbraFWHM % penumbra FWHM [mm] at the isocenter from the machine data
         mexAvailable = false % true if the compiled transport is used
@@ -243,12 +247,15 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % smallest voxel size of the dose grid
             matRad_cfg = MatRad_Config.instance();
 
-            [spectrum, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
-            if isempty(spectrum)
-                matRad_cfg.dispError(msg);
+            [this.spectrumModel, msg] = this.getEnergySpectrum(this.energySpectrum, this.machine);
+            if isempty(this.spectrumModel)
+                matRad_cfg.dispError('%s', msg);
+            elseif strcmp(this.spectrumModel.component, 'primary')
+                matRad_cfg.dispWarning('%s', msg);
             elseif ~isempty(msg)
                 matRad_cfg.dispInfo('%s\n', msg);
             end
+            spectrum = this.spectrumModel.getReferenceSpectrum();
 
             settings = this.kernelSettings;
             fitSettings = struct('numPolarAngles', settings.numPolarAngles, ...
@@ -529,7 +536,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 msg = sprintf('Collapsed cone kernel database %s not found!', kernelDatabase);
                 return
             end
-            [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
+            try
+                [spectrum, spectrumMsg] = DoseEngines.matRad_PhotonCollapsedConeEngine.getEnergySpectrum(energySpectrum, machine);
+            catch err
+                spectrum = [];
+                spectrumMsg = sprintf('Invalid photon energy spectrum: %s', err.message);
+            end
             if isempty(spectrum)
                 msg = spectrumMsg;
                 return
@@ -580,35 +592,56 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         end
 
         function [spectrum, msg] = getEnergySpectrum(energySpectrum, machine)
-            % Returns the photon energy spectrum: the given spectrum (struct
-            % or EGSnrc spectrum file) or else machine.data.energySpectrum.
-            % Machines without spectrum and a nominal energy of 6 MV use the
-            % 6 MV spectrum of ompMC until the machine data provides one.
-            % An empty spectrum comes with the reason in msg.
-            spectrum = [];
+            % Returns the photon spectrum object (matRad_FluenceSpectrum) of
+            % the given spectrum (see matRad_FluenceSpectrum.create) or else
+            % of machine.data.energySpectrum. Machines without spectrum use
+            % the generic Ali-Rogers spectrum of their nominal energy
+            % machine.data.energy (4 to 25 MV) with or without flattening
+            % filter (machine.data.hasFlatteningFilter, default true), see
+            % matRad_PhotonSpectrumAliRogers.fromNominalEnergy. Only photon spectra are accepted,
+            % defined in any plane (e.g. 'preCollimator' or 'phantomSurface').
+            % The engine has a single photon source, so the spectrum should
+            % hold all photons (component 'total'); a 'primary' spectrum is
+            % used with a message, since it lacks the softer head scatter,
+            % a 'headScatter' spectrum is rejected. An empty spectrum comes
+            % with the reason in msg.
+            source = [];
             msg = '';
             if ~isempty(energySpectrum)
-                if ischar(energySpectrum)
-                    if exist(energySpectrum, 'file') ~= 2
-                        msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
-                        return
-                    end
-                    spectrum = matRad_readEgsnrcSpectrum(energySpectrum);
-                else
-                    spectrum = energySpectrum;
+                if ischar(energySpectrum) && exist(energySpectrum, 'file') ~= 2
+                    spectrum = [];
+                    msg = sprintf('Energy spectrum file %s not found!', energySpectrum);
+                    return
                 end
+                source = energySpectrum;
             elseif isfield(machine.data, 'energySpectrum')
-                spectrum = machine.data.energySpectrum;
-            elseif isfield(machine.data, 'energy') && machine.data.energy == 6
-                matRad_cfg = MatRad_Config.instance();
-                spectrumFile = fullfile(matRad_cfg.matRadRoot, 'thirdParty', 'ompMC', 'spectra', 'mohan6.spectrum');
-                if exist(spectrumFile, 'file') == 2
-                    spectrum = matRad_readEgsnrcSpectrum(spectrumFile);
-                    msg = 'The machine contains no energy spectrum, the Mohan 6 MV spectrum of ompMC is used.';
+                source = machine.data.energySpectrum;
+            elseif isfield(machine.data, 'energy')
+                hasFlatteningFilter = matRad_getFieldOrDefault(machine.data, 'hasFlatteningFilter', true);
+                try
+                    source = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(machine.data.energy, hasFlatteningFilter);
+                    filterNames = {'flattening filter free', 'flattened'};
+                    msg = sprintf('The machine contains no energy spectrum, the generic %g MV %s spectrum of Ali and Rogers is used.', ...
+                                  machine.data.energy, filterNames{1 + logical(hasFlatteningFilter)});
+                catch err
+                    msg = err.message;
                 end
             end
-            if isempty(spectrum) && isempty(msg)
-                msg = 'No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum!';
+            if isempty(source)
+                spectrum = [];
+                msg = strtrim(sprintf('No photon energy spectrum given in machine.data.energySpectrum or pln.propDoseCalc.energySpectrum! %s', msg));
+                return
+            end
+            spectrum = matRad_FluenceSpectrum.create(source);
+            if ~strcmp(spectrum.particle, 'photon')
+                msg = sprintf('The collapsed cone engine needs a photon spectrum, not a %s spectrum!', spectrum.particle);
+                spectrum = [];
+            elseif strcmp(spectrum.component, 'headScatter')
+                msg = 'The collapsed cone engine needs the spectrum of all photons (component ''total''), not of the head scatter only!';
+                spectrum = [];
+            elseif strcmp(spectrum.component, 'primary')
+                msg = strtrim(sprintf(['%s The energy spectrum holds the primary photons only (component ''primary''): without the softer ' ...
+                                       'head scatter the kernel is slightly too hard.'], msg));
             end
         end
 
