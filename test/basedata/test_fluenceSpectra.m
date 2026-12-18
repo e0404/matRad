@@ -314,6 +314,14 @@ data = matRad_readEgsnrcSpectrum(fileName);
 binned = spectrum.getBinnedSpectrum(5);
 assertElementsAlmostEqual(data.energyEdges, binned.energyEdges, 'relative', 1e-7);
 assertElementsAlmostEqual(data.fluence, binned.fluence, 'relative', 1e-8);
+% readers that do not accept commas (e.g. ompMC) get spaces only
+spectrum.writeEgsnrcSpectrum(fileName, 5, [], ' ');
+lines = strsplit(strtrim(fileread(fileName)), sprintf('\n'));
+assertTrue(all(cellfun(@isempty, strfind(lines(2:end), ','))));
+assertEqual(sscanf(lines{2}, '%f')', [numel(binned.fluence) binned.energyEdges(1) 0]);
+data = matRad_readEgsnrcSpectrum(fileName);
+assertElementsAlmostEqual(data.fluence, binned.fluence, 'relative', 1e-8);
+assertExceptionThrown(@() spectrum.writeEgsnrcSpectrum(fileName, 5, [], ';'));
 
 function test_invalidBinning
 spectrum = helper_fippel();
@@ -377,13 +385,16 @@ assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', -1));
 assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', [1 2]));
 assertExceptionThrown(@() helper_setProperty(spectrum, 'planeDistance', Inf));
 assertExceptionThrown(@() helper_setProperty(spectrum, 'component', 'focal'));
+assertExceptionThrown(@() helper_setProperty(spectrum, 'component', 'headScatter'));
 assertExceptionThrown(@() helper_setProperty(spectrum, 'fieldSize', 0));
 assertExceptionThrown(@() helper_setProperty(spectrum, 'fieldSize', [100 100]));
 helper_setProperty(spectrum, 'plane', 'target');
 helper_setProperty(spectrum, 'planeDistance', []);
-helper_setProperty(spectrum, 'component', 'headScatter');
+helper_setProperty(spectrum, 'component', 'extraFocal');
 helper_setProperty(spectrum, 'fieldSize', 50);
-assertEqual({spectrum.component, spectrum.fieldSize}, {'headScatter', 50});
+assertEqual({spectrum.component, spectrum.fieldSize}, {'extraFocal', 50});
+helper_setProperty(spectrum, 'component', 'contamination');
+assertEqual(matRad_FluenceSpectrum.componentNames(), {'total', 'primary', 'extraFocal', 'contamination'});
 assertEqual(spectrum.plane, 'target');
 assertTrue(isempty(spectrum.planeDistance));
 
@@ -498,13 +509,52 @@ function test_genericMachineSpectrum
 % photons_Generic.mat holds all photons of the PRIMUS 6 MV beam in a
 % 20 x 20 cm^2 field at the phantom surface
 machine = matRad_loadMachine(struct('radiationMode', 'photons', 'machine', 'Generic'));
-spectrum = matRad_FluenceSpectrum.create(machine.data.energySpectrum);
+assertFalse(isfield(machine.data, 'energySpectrum'));
+spectrum = matRad_FluenceSpectrum.fromMachine(machine);
 assertEqual({spectrum.component, spectrum.fieldSize, spectrum.plane, spectrum.planeDistance}, {'total', 200, 'phantomSurface', 1000});
 assertTrue(isa(spectrum.offAxisSoftening.radius, 'double'));
 expected = matRad_PhotonSpectrumAliRogers(helper_primusParameters());
 edges = linspace(0.1, 6.2476, 121);
 assertElementsAlmostEqual(spectrum.getReferenceSpectrum(edges).fluence, expected.getReferenceSpectrum(edges).fluence, 'relative', 1e-12);
 assertTrue(machine.data.hasFlatteningFilter);
+
+% the primary and extra-focal photons and the contamination electrons of the
+% same phase spaces (mean energies above 0.1 MeV)
+primary = matRad_FluenceSpectrum.fromMachine(machine, 'primary');
+radii = [0 25 50 75 105];
+energies = arrayfun(@(r) primary.meanEnergy(atand(r / 1000), linspace(0.1, primary.electronEnergy, 601)), radii);
+assertElementsAlmostEqual(energies, [1.888 1.871 1.798 1.722 1.616], 'absolute', 1e-3);
+extraFocal = matRad_FluenceSpectrum.fromMachine(machine, 'extraFocal');
+assertElementsAlmostEqual(extraFocal.meanEnergy(0, linspace(0.1, extraFocal.electronEnergy, 601)), 1.025, 'absolute', 2e-3);
+electrons = matRad_FluenceSpectrum.fromMachine(machine, 'electronContamination');
+assertEqual({primary.component, extraFocal.component, electrons.component, electrons.particle}, ...
+            {'primary', 'extraFocal', 'contamination', 'electron'});
+assertElementsAlmostEqual(electrons.meanEnergy(), 1.745, 'absolute', 1e-3);
+
+function test_spectrumFromMachine
+% spectra are looked up by id in machine.data.spectra; 'total' falls back to
+% machine.data.energySpectrum and to the generic spectrum of the energy
+given = struct('energy', [1 2], 'fluence', [1 3]);
+machine = struct('meta', struct('radiationMode', 'photons'), 'data', struct('energy', 6));
+machine.data.spectra.primary = given;
+assertTrue(isa(matRad_FluenceSpectrum.fromMachine(machine, 'primary'), 'matRad_FluenceSpectrumHistogram'));
+[spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine, 'extraFocal');
+assertTrue(isempty(spectrum));
+assertFalse(isempty(strfind(msg, 'extraFocal')));
+[spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine);
+assertTrue(isa(spectrum, 'matRad_PhotonSpectrumAliRogers'));
+assertFalse(isempty(strfind(msg, 'generic 6 MV flattened')));
+machine.data.energySpectrum = given;
+[spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine);
+assertTrue(isempty(msg));
+assertEqual(spectrum.getBinnedSpectrum().fluence, [0.25 0.75]);
+machine.data.spectra.total = struct('energy', 3, 'fluence', 1);
+assertEqual(matRad_FluenceSpectrum.fromMachine(machine).getBinnedSpectrum().energy, 3);
+% only photon machines get the generic spectrum
+machine = struct('meta', struct('radiationMode', 'protons'), 'data', struct('energy', 6));
+[spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine);
+assertTrue(isempty(spectrum));
+assertFalse(isempty(msg));
 
 function test_referenceSpectrum
 % without off-axis variation the reference is the central axis spectrum

@@ -93,7 +93,7 @@ The collapsed cone convolution/superposition engine :class:`DoseEngines.matRad_P
 
 For each bixel the engine
 
-1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the machine penumbra, multiplied by the primary fluence profile ``machine.data.primaryFluence``, the inverse square law and the attenuation along the radiological depth,
+1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the focal spot of the virtual source model projected through the MLC leaf stack (``machine.meta.headGeometry.mlc``, else the collimator at ``machine.meta.SCD``) and with the blur of the leaf shape (``machine.meta.headGeometry.mlcEdgeBlurFWHM``, added in quadrature), multiplied by the photon fluence of the source model in the isocenter plane, the inverse square law, the attenuation along the radiological depth and the TERMA of the spectrum at the off-axis angle of the ray relative to the central axis spectrum (off-axis softening, ``getTermaSofteningFactor`` of the source model),
 2. transports the TERMA with collapsed cones (default 12 polar x 8 azimuthal directions, polar axis along the beam axis) on a sub-volume of the dose grid that extends ``scatterCutOff`` around the TERMA. For each direction the volume is traversed plane by plane on a sheared lattice anchored to the dose grid, so that every voxel is visited exactly once per direction, and the recursion of Ahnesjö is applied to the primary and scatter kernel components with density scaled step lengths (relative electron density of the ray tracing, interpolated on the dose grid),
 3. returns the dose on the voxels within ``max(geometricLateralCutOff, scatterCutOff)`` around the ray, optionally reduced by the lateral dij sampling shared with the SVD engine (:func:`matRad_sampleDij`).
 
@@ -115,7 +115,7 @@ The static C++ runtime is needed when the system compiler is newer than the one 
 
 The engine specific options in ``pln.propDoseCalc`` are listed in the :ref:`pln documentation <pln>`. Known limitations:
 
-* the spectral hardening is approximated by the effective attenuation above; there is no off-axis softening and no spectral kernel,
+* the spectral hardening is approximated by the effective attenuation above, the off-axis softening by the relative TERMA of the off-axis spectrum; the kernel is the one of the reference spectrum everywhere (no spectral kernel),
 * the kernel is computed in water and scaled with the relative electron density,
 * with ``kernelSettings.tilt = 'ray'`` the transport lattice differs between bixels and the summed dose shows ray effect aliasing; the default ``'beam'`` tilt avoids it, but some residual ray effect remains for narrow fields in low density tissue,
 * the computation time grows with ``scatterCutOff``; smaller values underestimate the scatter dose of large fields. Dose influence matrices are computed bixel by bixel (about 1 s per bixel on a 3 mm grid with the default settings).
@@ -142,7 +142,7 @@ To model a virtual photon source with finite size, the primary fluence is convol
 .. image:: /images/source_penumbra.png
 .. image:: /images/penumbra_gaussian_convolution.png
 
-matRad initially used a hardcoded value of 5mm for the measured penumbra width. From version 2.10.1 on, the value can also be stored in the photon base data file so that it can also be translated to the virtual source size for, for example, Monte Carlo simulations.
+matRad initially used a hardcoded value of 5mm for the measured penumbra width. From version 2.10.1 on, the value can also be stored in the photon base data file. It belongs to the pencil beam engine: the engines that transport photons themselves (collapsed cone, ompMC) take the focal spot size, the photon fluence and the spectrum from a virtual source model of the machine (``machine.data.sourceModels``, see :ref:`photon_source_models`), which falls back to the penumbra and primary fluence of the pencil beam data if the machine has none.
 
 Computational bottlenecks
 #########################
