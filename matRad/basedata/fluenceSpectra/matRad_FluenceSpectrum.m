@@ -344,6 +344,12 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             energy = sum(spectrum.fluence .* spectrum.energy);
         end
 
+        function tf = hasOffAxisModel(this)
+            % True if the spectrum varies with the off-axis angle (off-axis
+            % softening or own off-axis data)
+            tf = this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'none');
+        end
+
         function s = softeningFactor(this, offAxisAngle)
             % Factor s(theta) by which the energies of the central axis
             % spectrum are scaled at the off-axis angle theta [deg]
@@ -484,11 +490,6 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             transmission = exp(-matRad_FluenceSpectrum.massAttenuation(material, pieceCenters) * massThickness);
             pieceFluence = double(this.centralAxisBinFluence(pieceEdges)) .* transmission;
             fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(energyEdges) - 1 1])';
-        end
-
-        function tf = hasOffAxisModel(this)
-            % True if the spectrum varies with the off-axis angle
-            tf = this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'none');
         end
 
         function tf = hasOffAxisTable(this) %#ok<MANU>

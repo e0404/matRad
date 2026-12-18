@@ -31,8 +31,9 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
     %   0 for a point, a scalar for a round, [x y] for an elliptical
     %   source), weight (relative to the primary, whose weight is 1),
     %   spectrum (id of the photon spectrum in machine.data.spectra, or a
-    %   spectrum struct or object) and intensity (empty for F = 1, or a
-    %   profile, see below)
+    %   spectrum struct or object; only the spectrum of the primary may
+    %   vary off axis) and intensity (empty for F = 1, or a profile, see
+    %   below)
     % - electronContamination: empty or a particle source with the fields
     %   type ('particleSource'), spectrum (id of the electron spectrum),
     %   particleRatio (electrons per photon on the central axis in air at
@@ -50,7 +51,8 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
     %   (square field sides [mm] at the isocenter) and factor, or jawX,
     %   jawY (jaw openings [mm] at the isocenter) and factor (numel(jawX) x
     %   numel(jawY)); the measured output factor divided by the one of the
-    %   model
+    %   model. For an axis without jaws (e.g. x of the 160 MLC) the opening
+    %   is the field width that the MLC sets along it.
     % - provenance: where the parameters come from. An intensity profile is
     %   only valid together with the spectrum (and its off-axis softening)
     %   it was fitted with.
@@ -58,7 +60,8 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
     % An intensity profile is a struct with the field form and either
     %
     % - form 'table': radius (radii [mm] at the isocenter, increasing from
-    %   0) and value (F at radius), linear between the nodes, or
+    %   0) and value (F at radius, 1 on the central axis), linear between
+    %   the nodes, or
     % - form 'horn': coefficients h_0 ... h_n-1 and cutoffRadius R [mm] of
     %   Fippel's horn F(r) = 1 + rho^2 * sum h_k rho^k with rho = r /
     %   100 mm,
@@ -77,7 +80,7 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
     %
     % References
     %   [1] Fippel et al, Med. Phys. 30, 301 (2003)
-    %   [2] Tillikainen et al, Phys. Med. Biol. 53, 4887 (2008)
+    %   [2] Tillikainen et al, Phys. Med. Biol. 52, 1441 (2007)
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -117,6 +120,7 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
         intensityFields = {'form', 'radius', 'value', 'coefficients', 'cutoffRadius', 'fittedRadius'} % fields of an intensity profile
         partFields = {'form', 'planeDistance', 'shape', 'radius', 'fwhm', 'aim', 'aimFWHM', 'weight'} % fields of an electron part
         hornRadius = 100 % radius [mm] that normalizes the radius of the horn
+        intensityAxisTolerance = 1e-6 % allowed deviation of an intensity table from 1 on the central axis
     end
 
     methods
@@ -562,6 +566,10 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
                 matRad_cfg.dispError(['The primary source of the %s needs the spectrum of the primary photons (component ''primary''), not ' ...
                                       'of component ''%s''.'], this.name, spectrum.component);
             end
+            if ~strcmp(source.name, 'primary') && spectrum.hasOffAxisModel()
+                matRad_cfg.dispError(['The spectrum of the %s source of the %s varies off axis; only the primary spectrum may, its ' ...
+                                      'intensity profile is fitted together with that softening.'], source.name, this.name);
+            end
         end
 
         function index = checkSourceIndex(this, index)
@@ -669,10 +677,11 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
                 radius = double(reshape(matRad_getFieldOrDefault(intensity, 'radius', []), 1, []));
                 value = double(reshape(matRad_getFieldOrDefault(intensity, 'value', []), 1, []));
                 valid = numel(radius) >= 2 && numel(value) == numel(radius) && all(isfinite([radius value])) && radius(1) == 0 && ...
-                    all(diff(radius) > 0) && all(value >= 0) && value(1) > 0;
+                    all(diff(radius) > 0) && all(value >= 0) && abs(value(1) - 1) <= this.intensityAxisTolerance;
                 if ~valid
                     matRad_cfg.dispError(['The intensity table of the %s source of the %s needs at least two increasing radii [mm] starting ' ...
-                                          'at 0 and one finite non-negative value per radius, positive on the central axis.'], sourceName, this.name);
+                                          'at 0 and one finite non-negative value per radius, 1 on the central axis (the weights of the ' ...
+                                          'sources are relative to it).'], sourceName, this.name);
                 end
                 out.radius = radius;
                 out.value = value;
@@ -721,13 +730,20 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
             for i = 1:numel(parts)
                 checkElectronPart(this, parts(i));
             end
+            if ~(sum([parts.weight]) > 0)
+                matRad_cfg.dispError('The weights of the parts of the electron contamination of the %s must have a positive sum.', this.name);
+            end
         end
 
         function checkElectronPart(this, part)
             % Checks one lateral part of the electron contamination
             matRad_cfg = MatRad_Config.instance();
             valid = isnumeric(part.weight) && isscalar(part.weight) && isfinite(part.weight) && part.weight >= 0;
-            switch part.form
+            form = '';
+            if ischar(part.form)
+                form = part.form;
+            end
+            switch form
                 case 'source'
                     valid = valid && isnumeric(part.planeDistance) && isscalar(part.planeDistance) && part.planeDistance >= 0 && ...
                         ((strcmp(part.shape, 'disc') && isscalar(part.radius) && part.radius >= 0) || ...

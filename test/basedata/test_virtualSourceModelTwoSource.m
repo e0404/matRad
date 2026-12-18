@@ -33,6 +33,8 @@ assertEqual(model.photonSources(2).weight, 0.135);
 assertEqual(model.getSourceFWHM(), [1.58 1.58]);
 assertEqual(model.getSpectrum().component, 'primary');
 assertEqual(model.getSourceSpectrum(2).component, 'extraFocal');
+assertTrue(model.getSpectrum().hasOffAxisModel());
+assertFalse(model.getSourceSpectrum(2).hasOffAxisModel());
 assertEqual(model.getElectronSpectrum().particle, 'electron');
 assertTrue(isempty(model.outputCorrection));
 assertEqual(model.getOutputCorrection(100), 1);
@@ -189,6 +191,19 @@ invalid{end + 1} = p;
 p = parameters;
 p.outputCorrection = struct('jawX', [50 100], 'jawY', [50 100], 'factor', [1 1]);
 invalid{end + 1} = p;
+% the weights of the sources are relative to the intensity on the axis
+p = parameters;
+p.photonSources(1).intensity.value(1) = 1.02;
+invalid{end + 1} = p;
+% the parts of the electron contamination need a positive total weight
+% and a form
+p = parameters;
+p.electronContamination.parts(1).weight = 0;
+p.electronContamination.parts(2).weight = 0;
+invalid{end + 1} = p;
+p = parameters;
+p.electronContamination.parts(1).form = 1;
+invalid{end + 1} = p;
 for i = 1:numel(invalid)
     assertExceptionThrown(@() matRad_VirtualSourceModel.create(invalid{i}));
 end
@@ -202,6 +217,10 @@ p.photonSources(1).spectrum = 'total';
 assertExceptionThrown(@() matRad_VirtualSourceModel.create(p, machine));
 p = parameters;
 p.photonSources(2).spectrum = 'electronContamination';
+assertExceptionThrown(@() matRad_VirtualSourceModel.create(p, machine));
+% only the primary spectrum may vary off axis
+p = parameters;
+p.photonSources(2).spectrum = 'primary';
 assertExceptionThrown(@() matRad_VirtualSourceModel.create(p, machine));
 % a model without its spectra reports them when asked
 noSpectra = machine;
