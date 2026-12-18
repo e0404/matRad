@@ -70,9 +70,11 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     % fitted for the pencil beam engine, fluenceType 'dose'), the focal
     % spot from the penumbra machine.data.penumbraFWHMatIso projected back
     % through the beamlet collimator (see
-    % matRad_VirtualSourceModel.beamletCollimatorPlanes; this
-    % overestimates the spot, since the measured penumbra includes the
-    % lateral electron transport), and the spectrum from
+    % matRad_VirtualSourceModel.beamletCollimatorPlanes), per axis after
+    % removing the blur of the leaf shape (beamletEdgeBlurFWHM) in
+    % quadrature, so that getBeamletEdgeFWHM returns penumbraFWHMatIso
+    % (this overestimates the spot, since the measured penumbra includes
+    % the lateral electron transport), and the spectrum from
     % matRad_FluenceSpectrum.fromMachine.
     %
     % References
@@ -311,10 +313,19 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
                     penumbraFWHM = this.defaultPenumbraFWHM;
                     notes{end + 1} = sprintf('The machine contains no penumbraFWHMatIso, %g mm is assumed.', penumbraFWHM);
                 end
-                this.focalSpotFWHM = penumbraFWHM / mean((SAD - planes) ./ planes) * [1 1];
+                % the penumbra contains the blur of the leaf shape, which
+                % getBeamletEdgeFWHM adds again
+                blur = matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine);
+                if any(blur >= penumbraFWHM)
+                    matRad_cfg.dispError(['The %s cannot infer its focal spot: the penumbra (%g mm FWHM at the isocenter) must exceed the ' ...
+                                          'leaf edge blur machine.meta.headGeometry.mlcEdgeBlurFWHM (%s mm).'], this.name, penumbraFWHM, ...
+                                         mat2str(blur));
+                end
+                this.focalSpotFWHM = sqrt(penumbraFWHM^2 - blur.^2) / mean((SAD - planes) ./ planes);
                 inferred{end + 1} = 'focalSpotFWHM';
-                notes{end + 1} = sprintf(['Its focal spot of %.3g mm FWHM is the penumbra (%g mm FWHM at the isocenter) projected back ' ...
-                                          'through the collimator at %s mm.'], this.focalSpotFWHM(1), penumbraFWHM, mat2str(unique(planes)));
+                notes{end + 1} = sprintf(['Its focal spot of %s mm FWHM is the penumbra (%g mm FWHM at the isocenter) without the leaf ' ...
+                                          'edge blur projected back through the collimator at %s mm.'], mat2str(this.focalSpotFWHM, 3), ...
+                                         penumbraFWHM, mat2str(unique(planes)));
             end
 
             % a missing spectrum is reported by getSpectrum, so that engines

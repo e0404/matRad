@@ -88,9 +88,9 @@ assertEqual(rmfield(struct(model), 'type'), stored);
 function test_inferredFromPencilBeamData
 % without source model, the Tacke model is inferred: the fluence is the
 % primary fluence in the isocenter plane (a dose profile, so the spectrum
-% does not soften off axis) and the focal spot the penumbra projected back
-% through the beamlet collimator, so that the projected penumbra equals
-% penumbraFWHMatIso
+% does not soften off axis) and the focal spot the penumbra without the
+% leaf edge blur projected back through the beamlet collimator, so that the
+% penumbra of the beamlet edges equals penumbraFWHMatIso on both axes
 machine = helper_pencilBeamMachine();
 [model, msg] = matRad_VirtualSourceModel.select(machine, [], {'tacke'}, 'test engine');
 assertEqual(sort(model.inferredProperties), sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
@@ -99,8 +99,11 @@ assertFalse(isempty(strfind(msg, 'generic 6 MV')));
 assertEqual(model.fluenceType, 'dose');
 SAD = machine.meta.SAD;
 planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
-assertElementsAlmostEqual(model.focalSpotFWHM, machine.data.penumbraFWHMatIso / mean((SAD - planes) ./ planes) * [1 1], 'relative', 1e-12);
-assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, SAD), machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
+blur = machine.meta.headGeometry.mlcEdgeBlurFWHM;
+penumbra = machine.data.penumbraFWHMatIso;
+assertElementsAlmostEqual(model.focalSpotFWHM, sqrt(penumbra^2 - blur.^2) / mean((SAD - planes) ./ planes), 'relative', 1e-12);
+assertElementsAlmostEqual(model.getBeamletEdgeFWHM(machine, SAD), penumbra * [1 1], 'relative', 1e-12);
+assertTrue(model.focalSpotFWHM(1) < model.focalSpotFWHM(2));
 assertEqual(model.fluencePlaneDistance, SAD);
 r = linspace(0, 300, 61);
 profile = machine.data.primaryFluence;
@@ -121,8 +124,11 @@ assertElementsAlmostEqual(model.focalSpotFWHM, machine.data.penumbraFWHMatIso * 
 % without penumbra 5 mm are assumed
 machine.data = rmfield(machine.data, 'penumbraFWHMatIso');
 [model, msg] = matRad_VirtualSourceModel.fromMachine(machine, 'tacke');
-assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, SAD), [5 5], 'relative', 1e-12);
+assertElementsAlmostEqual(model.getBeamletEdgeFWHM(machine, SAD), [5 5], 'relative', 1e-12);
 assertFalse(isempty(strfind(msg, '5 mm')));
+% a leaf edge blur as large as the penumbra leaves no focal spot
+machine.meta.headGeometry.mlcEdgeBlurFWHM = [5 0];
+assertExceptionThrown(@() matRad_VirtualSourceModel.fromMachine(machine, 'tacke'));
 % given parameters are kept, only the missing ones are inferred
 machine = helper_pencilBeamMachine();
 model = matRad_VirtualSourceModel.create(struct('type', 'tacke', 'focalSpotFWHM', 2), machine);
