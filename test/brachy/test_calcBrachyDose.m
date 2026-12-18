@@ -235,6 +235,20 @@ for i = 1:size(ref, 1)
     assertElementsAlmostEqual(PhiAn, ref(i, 5), 'relative', 0.005);
 end
 
+% the excluded polar angles inside the capsule change continuously with the
+% distance, also where the capsule ends (half length and corner distance)
+function test_anisotropyFactor1DCapsuleContinuity
+capsule = [0.04 0.225]; % radius and half length in cm
+L = 0.3;
+rCorner = sqrt(sum(capsule.^2));
+for r = [capsule(2) rCorner]
+    relIntG = DoseEngines.matRad_TG43BrachyEngine.relativeSolidAngleIntegral(r * [1 - 1e-6, 1 + 1e-6], L, capsule);
+    assertElementsAlmostEqual(relIntG(1), relIntG(2), 'relative', 1e-3);
+end
+% beyond the corner distance no polar angle is inside the capsule
+relIntG = DoseEngines.matRad_TG43BrachyEngine.relativeSolidAngleIntegral(2 * rCorner, L, capsule);
+assertElementsAlmostEqual(relIntG, DoseEngines.matRad_TG43BrachyEngine.relativeSolidAngleIntegral(2 * rCorner, L, []));
+
 function test_anisotropyFactor1DInterpolation
 PhiAnTab = {[0.5 1 2], [1.2 1 0.9]};
 r = [0.5 1.5; 2 10];
@@ -308,6 +322,21 @@ d = r .* sind(theta);
 z = r .* cosd(theta);
 beta = atan((z + L / 2) ./ d) - atan((z - L / 2) ./ d);
 assertElementsAlmostEqual(DoseEngines.matRad_TG43BrachyEngine.calcBeta(r, theta, L), beta);
+
+% a scalar distance or polar angle is expanded for all points
+function test_doseRate2DScalarAngle
+engine = DoseEngines.matRad_TG43BrachyEngine;
+machines = {'brachy_HDR.mat', 'brachy_LDR.mat'};
+for i = 1:numel(machines)
+    load(machines{i}, 'machine');
+    % the first point is inside the capsule and is moved to its surface, which
+    % must not change the polar angle of the second point
+    doseRate = engine.getDoseRate2D_poly(machine, [0.2 10], 10);
+    assertEqual(size(doseRate), [1 2]);
+    assertElementsAlmostEqual(doseRate, engine.getDoseRate2D_poly(machine, [0.2 10], [10 10]));
+    doseRate = engine.getDoseRate2D_poly(machine, 10, [0.5 10]);
+    assertElementsAlmostEqual(doseRate, engine.getDoseRate2D_poly(machine, [10 10], [0.5 10]));
+end
 
 % the 2D dose rate stays finite in the source and agrees with the 1D dose rate
 % after averaging over the solid angle

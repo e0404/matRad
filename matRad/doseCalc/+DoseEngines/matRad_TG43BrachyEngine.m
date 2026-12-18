@@ -533,8 +533,8 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   r:          array of radial distances in cm
             %   L:          length of the line source in cm
             %   capsule:    [radius, half length] of the source capsule in cm or
-            %               empty. Closer than half the capsule length, only polar
-            %               angles outside of the capsule contribute
+            %               empty. Closer than the corners of the capsule, only
+            %               polar angles outside of the capsule contribute
             %
             % output:
             %   relIntG:    array of the same shape as r
@@ -543,24 +543,49 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             % angles outside the capsule remain
             r = max(r, 0.1);
 
-            % smallest polar angle outside of the capsule
-            thetaMin = zeros(size(r));
+            % polar angles inside the capsule (cylinder), which is symmetric to
+            % the transverse plane: those between thetaCap and thetaSide. Closer
+            % than half the capsule length, the capsule covers all angles up to
+            % thetaSide. Beyond its corners, no angle is inside
+            thetaCap = zeros(size(r));
+            thetaSide = zeros(size(r));
             if ~isempty(capsule)
-                ix = r < capsule(2);
-                thetaMin(ix) = asin(min(capsule(1) ./ r(ix), 1));
+                ix = r < sqrt(capsule(1)^2 + capsule(2)^2);
+                thetaSide(ix) = asin(min(capsule(1) ./ r(ix), 1));
+                thetaCap(ix) = acos(min(capsule(2) ./ r(ix), 1));
             end
 
-            % midpoint rule from thetaMin to 90 deg (symmetric to the transverse
-            % plane) in steps of at most 0.1 deg
-            numOfSteps = 900;
-            dTheta = (pi / 2 - thetaMin) ./ numOfSteps;
-            relIntG = zeros(size(r));
-            for i = 1:numOfSteps
-                theta = thetaMin + (i - 0.5) .* dTheta;
-                GL = DoseEngines.matRad_TG43BrachyEngine.geometryFunction(r, theta * 180 / pi, L);
-                relIntG = relIntG + GL .* sin(theta) .* dTheta;
-            end
+            relIntG = DoseEngines.matRad_TG43BrachyEngine.integrateGeometryFunction(r, L, zeros(size(r)), thetaCap) + ...
+                DoseEngines.matRad_TG43BrachyEngine.integrateGeometryFunction(r, L, thetaSide, pi / 2 * ones(size(r)));
             relIntG = relIntG ./ DoseEngines.matRad_TG43BrachyEngine.geometryFunction(r, 90, L);
+        end
+
+        function intG = integrateGeometryFunction(r, L, thetaStart, thetaEnd)
+            %   integral of G_L(r,theta) * sin(theta) over the polar angle with
+            %   the midpoint rule in steps of at most 0.1 deg
+            %
+            % call:
+            %   intG = matRad_TG43BrachyEngine.integrateGeometryFunction(r,L,thetaStart,thetaEnd)
+            %
+            % input:
+            %   r:          array of radial distances in cm
+            %   L:          length of the line source in cm
+            %   thetaStart: array of the same shape as r with the lower limits of
+            %               the polar angle in rad (between 0 and pi/2)
+            %   thetaEnd:   array of the same shape as r with the upper limits
+            %
+            % output:
+            %   intG:       array of the same shape as r
+            numOfSteps = 900;
+            dTheta = (thetaEnd - thetaStart) ./ numOfSteps;
+            intG = zeros(size(r));
+            for i = 1:numOfSteps
+                theta = thetaStart + (i - 0.5) .* dTheta;
+                GL = DoseEngines.matRad_TG43BrachyEngine.geometryFunction(r, theta * 180 / pi, L);
+                intG = intG + GL .* sin(theta) .* dTheta;
+            end
+            % the geometry function may diverge at the limits of an empty interval
+            intG(thetaEnd <= thetaStart) = 0;
         end
 
         function F = anisotropyFunction2D(r, theta, FTab)
@@ -660,7 +685,13 @@ classdef matRad_TG43BrachyEngine < DoseEngines.matRad_DoseEngineBase
             %   capsule:    [radius, half length] of the source capsule in cm
             %
             % output:
-            %   r, theta:   coordinates with the points inside the capsule moved
+            %   r, theta:   coordinates with the points inside the capsule moved,
+            %               expanded to their common shape
+
+            % expand scalars, otherwise moving one point changes all others
+            r = r + zeros(size(theta));
+            theta = theta + zeros(size(r));
+
             z = r .* cosd(theta);
             ix = r .* sind(theta) < capsule(1) & abs(z) < capsule(2);
             r(ix) = sqrt(capsule(1)^2 + z(ix).^2);
