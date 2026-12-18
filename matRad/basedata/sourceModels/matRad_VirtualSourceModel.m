@@ -254,12 +254,17 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             if ~isempty(reserved)
                 parameters = rmfield(parameters, reserved);
             end
-            % struct parameters replace non-struct defaults (e.g. empty)
-            % instead of being merged into them
+            % struct parameters (also struct arrays) replace the property
+            % as a whole instead of being merged into it
             names = intersect(fieldnames(parameters), properties(this));
             for i = 1:numel(names)
-                if isstruct(parameters.(names{i})) && ~isstruct(this.(names{i}))
-                    this.(names{i}) = struct();
+                if isstruct(parameters.(names{i}))
+                    try
+                        this.(names{i}) = parameters.(names{i});
+                    catch err
+                        matRad_cfg.dispError('Could not assign property %s of the %s: %s', names{i}, this.name, err.message);
+                    end
+                    parameters = rmfield(parameters, names{i});
                 end
             end
             matRad_assignPropertiesFromStruct(this, parameters, 'throwOnError', true);
@@ -466,6 +471,49 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             blur = double(blur(:)') .* [1 1];
         end
 
+        function apertures = rectangularFieldApertures(machine, xRange, yRange)
+            % Openings of the collimators of a machine for a rectangular
+            % field, as needed by matRad_VirtualSourceModelTwoSource.getPhotonFluence
+            %
+            % call:
+            %   apertures = matRad_VirtualSourceModel.rectangularFieldApertures(machine, xRange, yRange)
+            %
+            % input:
+            %   machine:    machine with machine.meta.headGeometry (mlc,
+            %               jawsX, jawsY; [top bottom] or a thin plane, empty
+            %               if the machine has no such collimator), else a
+            %               thin collimator at machine.meta.SCD bounding both
+            %               axes
+            %   xRange:     field edges [x1 x2] [mm] at the isocenter in x
+            %               (direction of leaf motion)
+            %   yRange:     field edges [y1 y2] [mm] at the isocenter in y
+            %
+            % output:
+            %   apertures:  struct array with the fields planes ([top
+            %               bottom] [mm] from the source), x and y (opening
+            %               [mm] at the isocenter, focused to the target;
+            %               empty if the collimator does not bound the axis).
+            %               The MLC bounds both axes (leaf ends in x, leaf
+            %               sides in y), the jaws their own axis.
+            apertures = struct('planes', {}, 'x', {}, 'y', {});
+            head = struct();
+            if isfield(machine.meta, 'headGeometry') && isstruct(machine.meta.headGeometry)
+                head = machine.meta.headGeometry;
+            end
+            collimators = {'mlc', 'jawsX', 'jawsY'};
+            bounds = {{xRange, yRange}, {xRange, []}, {[], yRange}};
+            for i = 1:numel(collimators)
+                planes = matRad_getFieldOrDefault(head, collimators{i}, []);
+                if ~isempty(planes)
+                    apertures(end + 1) = struct('planes', matRad_VirtualSourceModel.checkCollimatorPlanes(planes), ... %#ok<AGROW>
+                                                'x', bounds{i}{1}, 'y', bounds{i}{2});
+                end
+            end
+            if isempty(apertures)
+                apertures = struct('planes', matRad_VirtualSourceModel.beamletCollimatorPlanes(machine), 'x', xRange, 'y', yRange);
+            end
+        end
+
         function planes = checkCollimatorPlanes(planes)
             % Returns the collimator planes as [top bottom] [mm] (equal for
             % a thin edge) if they are one or two increasing positive
@@ -500,7 +548,8 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
         function names = nonParameterProperties()
             % Properties that are not stored parameters of a model
             names = {'shortName', 'name', 'possibleRadiationModes', 'inferredProperties', 'isBound', 'spectrumModel', ...
-                     'spectrumMessage', 'electronSpectrumModel', 'electronSpectrumMessage'};
+                     'spectrumMessage', 'electronSpectrumModel', 'electronSpectrumMessage', 'spectrumModels', 'spectrumMessages', ...
+                     'sourceAxisDistance'};
         end
 
         function [terma, mu] = termaPerPhoton(spectrum, depths, mu)

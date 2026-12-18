@@ -27,7 +27,7 @@ Tabulated fluence spectra of any particle type (:class:`matRad_FluenceSpectrum`)
 Virtual source models
 ---------------------
 
-Virtual source models of the treatment head (:class:`matRad_VirtualSourceModel`), e.g. the single-source Tacke model (:class:`matRad_VirtualSourceModelTacke`).
+Virtual source models of the treatment head (:class:`matRad_VirtualSourceModel`), e.g. the single-source Tacke model (:class:`matRad_VirtualSourceModelTacke`) and the two-source model (:class:`matRad_VirtualSourceModelTwoSource`).
 
 .. automodule:: matRad.basedata.sourceModels
    :members:
