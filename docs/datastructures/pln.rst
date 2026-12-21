@@ -138,6 +138,10 @@ The following properties of the pln struct can additionally be adjusted. If they
 
     Specifies the geometric cutoff. Default: *50* mm.
 
+**pln.propDoseCalc.TG43approximation**, **pln.propDoseCalc.DistanceCutoff**
+
+    Specify the TG-43 formalism and the distance cutoff for brachytherapy. These and the needle and template properties in ``pln.propStf`` are described in the section on :ref:`brachytherapy dose calculation <brachy_dosecalc>`.
+
 **pln.propDoseCalc.ssdDensityThreshold**
 
     Specifies the ssd density threshold. Default: *0.05* rel.

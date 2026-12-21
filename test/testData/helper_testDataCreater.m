@@ -79,3 +79,26 @@ for radMode = radModes
     %% save basic data
     save([char(radMode) '_testData.mat'], 'ct', 'cst', 'pln', 'stf', 'dij', 'resultGUI', '-v7');
 end
+
+%% brachytherapy: needles through a checkerboard template in the same phantom
+pln = struct();
+pln.radiationMode = 'brachy';
+pln.machine = 'HDR';
+pln.bioModel = 'none';
+pln.multScen = 'nomScen';
+pln.numOfFractions = 1;
+pln.propStf.bixelWidth = 5; % [mm] template grid distance
+pln.propStf.needle.seedDistance = 5; % [mm]
+pln.propStf.needle.seedsNo = 3;
+pln.propStf.template.type = 'checkerboard';
+pln.propStf.template.root = matRad_getTemplateRoot(ct, cst);
+pln.propDoseCalc.engine = 'TG43';
+pln.propDoseCalc.doseGrid.resolution = struct('x', 10, 'y', 10, 'z', 10); % [mm]
+pln.propOpt.quantityOpt = 'physicalDose';
+
+stf = matRad_generateStf(ct, cst, pln);
+stf.machine = pln.machine;
+dij = matRad_calcDoseInfluence(ct, cst, stf, pln);
+resultGUI = matRad_calcCubes(ones(dij.totalNumOfBixels, 1), dij);
+
+save('brachy_testData.mat', 'ct', 'cst', 'pln', 'stf', 'dij', 'resultGUI', '-v7');
