@@ -38,13 +38,9 @@ assertFalse(model.getSourceSpectrum(2).hasOffAxisModel());
 assertEqual(model.getElectronSpectrum().particle, 'electron');
 assertTrue(isempty(model.outputCorrection));
 assertEqual(model.getOutputCorrection(100), 1);
-% the electron contamination carries the Tacke values in parts
-tacke = machine.data.sourceModels.tacke.electronContamination;
-electrons = model.electronContamination;
-assertEqual(electrons.particleRatio, tacke.particleRatio);
-assertEqual({electrons.parts.aim}, {'target', 'openField'});
-assertEqual([electrons.parts.radius], [tacke.discRadius tacke.flatDiscRadius]);
-assertElementsAlmostEqual(electrons.parts(1).aimFWHM, 2.3548 * tacke.targetSigma, 'relative', 1e-12);
+% the electron contamination is the one of the Tacke model
+assertEqual(model.electronContamination, machine.data.sourceModels.tacke.electronContamination);
+assertEqual({model.electronContamination.lateralParts.aim}, {'target', 'openField'});
 % the primary spectrum softens off axis, so does the TERMA factor
 factor = model.getTermaSofteningFactor([0 10], 100);
 assertElementsAlmostEqual(factor(1), 1, 'relative', 1e-12);
@@ -186,7 +182,7 @@ p = parameters;
 p.electronContamination.type = 'phaseSpace';
 invalid{end + 1} = p;
 p = parameters;
-p.electronContamination.parts(1).aim = 'nowhere';
+p.electronContamination.lateralParts(1).aim = 'nowhere';
 invalid{end + 1} = p;
 p = parameters;
 p.outputCorrection = struct('jawX', [50 100], 'jawY', [50 100], 'factor', [1 1]);
@@ -195,14 +191,14 @@ invalid{end + 1} = p;
 p = parameters;
 p.photonSources(1).intensity.value(1) = 1.02;
 invalid{end + 1} = p;
-% the parts of the electron contamination need a positive total weight
+% the lateral parts of the electron contamination need a positive total weight
 % and a form
 p = parameters;
-p.electronContamination.parts(1).weight = 0;
-p.electronContamination.parts(2).weight = 0;
+p.electronContamination.lateralParts(1).weight = 0;
+p.electronContamination.lateralParts(2).weight = 0;
 invalid{end + 1} = p;
 p = parameters;
-p.electronContamination.parts(1).form = 1;
+p.electronContamination.lateralParts(1).form = 1;
 invalid{end + 1} = p;
 for i = 1:numel(invalid)
     assertExceptionThrown(@() matRad_VirtualSourceModel.create(invalid{i}));
@@ -231,10 +227,10 @@ assertExceptionThrown(@() model.getSourceSpectrum(3));
 assertExceptionThrown(@() model.getElectronSpectrum());
 % the aperture convolution form of AAA / Acuros XB
 p = parameters;
-p.electronContamination.parts = struct('form', 'apertureConvolution', 'planeDistance', [], 'shape', [], 'radius', [], 'fwhm', {20, 60}, ...
-                                       'aim', [], 'aimFWHM', [], 'weight', {0.8, 0.2});
+p.electronContamination.lateralParts = struct('form', 'apertureConvolution', 'planeDistance', [], 'shape', [], 'radius', [], 'fwhm', {20, 60}, ...
+                                              'aim', [], 'aimFWHM', [], 'weight', {0.8, 0.2});
 model = matRad_VirtualSourceModel.create(p, machine);
-assertEqual(numel(model.electronContamination.parts), 2);
+assertEqual(numel(model.electronContamination.lateralParts), 2);
 
 function test_outputCorrection
 machine = helper_genericMachine();

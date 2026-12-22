@@ -37,18 +37,12 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
     % - fittedRadius: radius [mm] in the fluence plane up to which the
     %   table was fitted to measurements, empty if not given; beyond, the
     %   table holds an extension
-    % - electronContamination: empty or a struct describing the
-    %   contamination electrons, with the fields spectrum (id of the
-    %   electron spectrum in machine.data.spectra), particleRatio
-    %   (electrons per photon on the central axis in air at
-    %   referenceDistance [mm] in a square field of side fieldSize [mm]),
-    %   planeDistance (plane [mm] of the electron sources), discRadius
-    %   (radius [mm] of the uniform disc of the main part), targetSigma
-    %   (sigma [mm] of the Gaussian of aim points of the main part in the
-    %   target plane), flatWeight (weight of the flat part relative to the
-    %   main part) and flatDiscRadius (radius [mm] of the disc of the flat
-    %   part, aimed evenly over the open field). Only spectrum and
-    %   particleRatio are required.
+    % - electronContamination: empty or the particle source of the
+    %   contamination electrons (see matRad_VirtualSourceModel). Tacke's
+    %   contamination has two lateral parts of form 'source' in the same
+    %   plane: a main part (a disc aimed at a Gaussian of aim points in the
+    %   target plane) and a flat part (a small disc aimed evenly over the
+    %   open field).
     % - outputCorrection: empty or a struct with the fields fieldSize
     %   (square field sides [mm] at the isocenter) and factor (measured
     %   output factor divided by the output factor of the model). It takes
@@ -108,15 +102,12 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
         fluence = [] % relative planar photon density at fluenceRadius, empty: inferred
         fluenceType = 'photon' % 'photon' (photon density, spectrum softens off axis) or 'dose' (dose-shaped profile)
         fittedRadius = [] % radius [mm] in the fluence plane up to which the table was fitted, empty: not given
-        electronContamination = [] % contamination electrons (see the class description), empty: none
         outputCorrection = [] % struct with fieldSize [mm] and factor (measured / model output factor), empty: none
     end
 
     properties (SetAccess = protected)
         spectrumModel = [] % photon spectrum object, resolved by bindToMachine, empty if the machine holds none
         spectrumMessage = '' % note on the spectrum resolved by bindToMachine, or why there is none
-        electronSpectrumModel = [] % electron spectrum object of the contamination, resolved by bindToMachine, empty if none
-        electronSpectrumMessage = '' % why the electron spectrum of the contamination could not be resolved
     end
 
     properties (Constant, Access = protected)
@@ -152,21 +143,6 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
                 matRad_cfg.dispError('The %s has no photon spectrum: %s', this.name, this.spectrumMessage);
             end
             spectrum = this.spectrumModel;
-        end
-
-        function spectrum = getElectronSpectrum(this)
-            % Electron spectrum object of the contamination; raises an
-            % error if the model has no electron contamination or the
-            % machine holds no such spectrum
-            checkBound(this);
-            if isempty(this.electronSpectrumModel)
-                matRad_cfg = MatRad_Config.instance();
-                if isempty(this.electronContamination)
-                    matRad_cfg.dispError('The %s has no electron contamination.', this.name);
-                end
-                matRad_cfg.dispError('The electron contamination of the %s has no spectrum: %s', this.name, this.electronSpectrumMessage);
-            end
-            spectrum = this.electronSpectrumModel;
         end
 
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
@@ -330,7 +306,7 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
 
             % a missing spectrum is reported by getSpectrum, so that engines
             % given a spectrum of their own can still use the model
-            [this.spectrumModel, this.spectrumMessage] = matRad_VirtualSourceModelTacke.resolveSpectrum(this.spectrum, machine);
+            [this.spectrumModel, this.spectrumMessage] = matRad_VirtualSourceModel.resolveSpectrum(this.spectrum, machine);
             if ~isempty(this.spectrumModel)
                 if ~strcmp(this.spectrumModel.particle, 'photon') || any(strcmp(this.spectrumModel.component, {'extraFocal', 'contamination'}))
                     matRad_cfg.dispError(['The %s needs a photon spectrum of all photons (component ''total''), not a %s spectrum of ' ...
@@ -344,15 +320,7 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
                 end
             end
 
-            this.electronSpectrumModel = [];
-            if ~isempty(this.electronContamination)
-                [this.electronSpectrumModel, this.electronSpectrumMessage] = ...
-                    matRad_VirtualSourceModelTacke.resolveSpectrum(this.electronContamination.spectrum, machine);
-                if ~isempty(this.electronSpectrumModel) && ~strcmp(this.electronSpectrumModel.particle, 'electron')
-                    matRad_cfg.dispError('The electron contamination of the %s needs an electron spectrum, not a %s spectrum.', this.name, ...
-                                         this.electronSpectrumModel.particle);
-                end
-            end
+            bindElectronContamination(this, machine);
 
             this.inferredProperties = unique([this.inferredProperties inferred]);
             validate(this);
@@ -413,21 +381,6 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
 
     end
 
-    methods (Static, Access = private)
-
-        function [spectrum, msg] = resolveSpectrum(reference, machine)
-            % Spectrum object of a spectrum id in the machine or of a
-            % spectrum struct or object
-            if ischar(reference)
-                [spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine, reference);
-            else
-                spectrum = matRad_FluenceSpectrum.create(reference);
-                msg = '';
-            end
-        end
-
-    end
-
     % private methods are called with function syntax: Octave denies
     % this.method() for them once the class was loaded by meta.class.fromName
     % (matRad_findSubclasses)
@@ -437,14 +390,6 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             % Sigma [mm] of the blur of the fluence table by the focal spot,
             % in the coordinates of the fluence plane
             sigma = mean(this.focalSpotFWHM) / sqrt(8 * log(2)) * abs(distance - this.fluencePlaneDistance) / distance;
-        end
-
-        function checkBound(this)
-            % Raises an error if the model was not bound to a machine
-            if ~this.isBound
-                matRad_cfg = MatRad_Config.instance();
-                matRad_cfg.dispError('The %s has to be bound to a machine first (bindToMachine).', this.name);
-            end
         end
 
         function validate(this)
@@ -491,28 +436,6 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             end
             this.fluenceRadius = radius;
             this.fluence = values;
-        end
-
-        function validateElectronContamination(this)
-            % Checks the electron contamination struct
-            matRad_cfg = MatRad_Config.instance();
-            electrons = this.electronContamination;
-            if isempty(electrons)
-                this.electronContamination = [];
-                return
-            end
-            if ~isstruct(electrons) || ~isscalar(electrons) || ~all(isfield(electrons, {'spectrum', 'particleRatio'}))
-                matRad_cfg.dispError('The electron contamination of the %s must be a struct with at least spectrum and particleRatio.', this.name);
-            end
-            names = {'particleRatio', 'referenceDistance', 'fieldSize', 'planeDistance', 'discRadius', 'targetSigma', 'flatWeight', 'flatDiscRadius'};
-            for i = 1:numel(names)
-                if isfield(electrons, names{i})
-                    value = electrons.(names{i});
-                    if ~(isnumeric(value) && isscalar(value) && isreal(value) && isfinite(value) && value >= 0)
-                        matRad_cfg.dispError('electronContamination.%s of the %s must be a non-negative scalar.', names{i}, this.name);
-                    end
-                end
-            end
         end
 
         function validateOutputCorrection(this)

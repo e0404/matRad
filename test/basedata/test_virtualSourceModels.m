@@ -32,6 +32,15 @@ assertEqual(model.getSourceFWHM(), [1.75 1.75]);
 assertEqual(model.getSpectrum().component, 'total');
 assertEqual(model.getElectronSpectrum().particle, 'electron');
 assertEqual(model.electronContamination.particleRatio, 0.00156);
+% Tacke's contamination: a main part aimed at the target plane and a flat
+% part, both discs in the plane of the flattening filter
+parts = model.electronContamination.lateralParts;
+assertEqual({parts.form}, {'source', 'source'});
+assertEqual({parts.aim}, {'target', 'openField'});
+assertEqual([parts.planeDistance], [106 106]);
+assertEqual([parts.radius], [40 1]);
+assertElementsAlmostEqual(parts(1).aimFWHM, sqrt(8 * log(2)) * 10, 'relative', 1e-12);
+assertEqual([parts.weight], [1 0.147]);
 assertElementsAlmostEqual(model.fittedRadius * 1000 / model.fluencePlaneDistance, 254.56, 'absolute', 0.01);
 assertEqual(machine.meta.SCD, 460);
 assertEqual(machine.meta.headGeometry.mlc, [357 460]);
@@ -198,6 +207,19 @@ assertExceptionThrown(@() tacke(struct('fittedRadius', 0)));
 assertExceptionThrown(@() tacke(struct('fluenceType', 'energy')));
 assertExceptionThrown(@() tacke(struct('electronContamination', struct('spectrum', 'electrons'))));
 assertExceptionThrown(@() tacke(struct('electronContamination', struct('spectrum', 'electrons', 'particleRatio', -1))));
+% the flat layout without lateral parts is not a particle source
+assertExceptionThrown(@() tacke(struct('electronContamination', struct('spectrum', 'electrons', 'particleRatio', 0.001, ...
+                                                                       'planeDistance', 106, 'discRadius', 40))));
+generic = helper_genericMachine();
+electrons = generic.data.sourceModels.tacke.electronContamination;
+electrons.particleRatio = [];
+assertExceptionThrown(@() tacke(struct('electronContamination', electrons)));
+electrons.particleRatio = 0.001;
+electrons.spectrum = 42;
+assertExceptionThrown(@() tacke(struct('electronContamination', electrons)));
+% an unbound model has no electron spectrum yet
+unbound = tacke(struct());
+assertExceptionThrown(@() unbound.getElectronSpectrum());
 assertExceptionThrown(@() tacke(struct('outputCorrection', struct('fieldSize', [100 50], 'factor', [1 1]))));
 assertExceptionThrown(@() tacke(struct('provenance', 42)));
 assertExceptionThrown(@() tacke(42));

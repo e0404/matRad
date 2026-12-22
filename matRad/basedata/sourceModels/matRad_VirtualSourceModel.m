@@ -19,6 +19,29 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
     %   model. Spectra are referenced by their id. A field type, if
     %   present, must equal the field name.
     %
+    % Contamination electrons are described in the same way by every model
+    % (property electronContamination, empty: none), as a particle source:
+    % a struct with the fields type ('particleSource'), spectrum (id of the
+    % electron spectrum in machine.data.spectra, or a spectrum struct or
+    % object), particleRatio (electrons per photon on the central axis in
+    % air at referenceDistance [mm] in a square field of side fieldSize
+    % [mm]) and lateralParts, a struct array of lateral parts with the
+    % fields form, planeDistance, shape, radius, fwhm, aim, aimFWHM and
+    % weight. Fields that the form of a part does not use are empty.
+    %
+    % - form 'source': a source in the plane at planeDistance [mm] from the
+    %   target, a uniform disc (shape 'disc', radius [mm]) or a Gaussian
+    %   (shape 'gaussian', fwhm [mm]), whose electrons fly towards a
+    %   Gaussian of aim points in the target plane (aim 'target', aimFWHM
+    %   [mm]) or evenly over the open field (aim 'openField') and are
+    %   collimated by the head geometry
+    % - form 'apertureConvolution': the field shape at the isocenter
+    %   convolved with a Gaussian of fwhm [mm] there, scaled with the
+    %   distance from the target, with directions along the fan lines
+    %
+    % The weights of the lateral parts are relative; particleRatio sets
+    % the total.
+    %
     % Dose engines list the model types they can use in the constant
     % supportedSourceModels, in the order of their preference, and take
     % the model from pln.propDoseCalc.sourceModel (see select): empty
@@ -50,6 +73,8 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
     %   (beamletEdgeBlurFWHM)
     % - getSourceFWHM: width of the source for Monte Carlo codes that
     %   sample a single Gaussian source
+    % - getElectronSpectrum: the electron spectrum object of the
+    %   contamination
     %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
@@ -72,11 +97,18 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
 
     properties
         provenance = '' % where the parameters come from (data, fit, conditions)
+        electronContamination = [] % particle source of the contamination electrons (see the class description), empty: none
     end
 
     properties (SetAccess = protected)
         inferredProperties = {} % names of the parameters that were inferred from other machine data by bindToMachine
         isBound = false % true once bindToMachine resolved the references of the model
+        electronSpectrumModel = [] % electron spectrum object of the contamination, resolved by bindToMachine, empty if none
+        electronSpectrumMessage = '' % why the electron spectrum of the contamination could not be resolved
+    end
+
+    properties (Constant, Access = protected)
+        lateralPartFields = {'form', 'planeDistance', 'shape', 'radius', 'fwhm', 'aim', 'aimFWHM', 'weight'} % fields of a lateral electron part
     end
 
     % Octave cannot parse abstract method declarations outside of @-folders,
@@ -224,6 +256,21 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             end
         end
 
+        function spectrum = getElectronSpectrum(this)
+            % Electron spectrum object of the contamination; raises an
+            % error if the model has no electron contamination or the
+            % machine holds no such spectrum
+            checkBound(this);
+            if isempty(this.electronSpectrumModel)
+                matRad_cfg = MatRad_Config.instance();
+                if isempty(this.electronContamination)
+                    matRad_cfg.dispError('The %s has no electron contamination.', this.name);
+                end
+                matRad_cfg.dispError('The electron contamination of the %s has no spectrum: %s', this.name, this.electronSpectrumMessage);
+            end
+            spectrum = this.electronSpectrumModel;
+        end
+
         function s = struct(this)
             % Converts the model to a plain struct with the field type and
             % its parameters, e.g. for machine.data.sourceModels.<type>
@@ -268,6 +315,95 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
                 end
             end
             matRad_assignPropertiesFromStruct(this, parameters, 'throwOnError', true);
+        end
+
+        function checkBound(this)
+            % Raises an error if the model was not bound to a machine
+            if ~this.isBound
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The %s has to be bound to a machine first (bindToMachine).', this.name);
+            end
+        end
+
+        function bindElectronContamination(this, machine)
+            % Resolves the electron spectrum of the contamination in the
+            % machine; called by completeFromMachine of the subclasses
+            this.electronSpectrumModel = [];
+            this.electronSpectrumMessage = '';
+            if isempty(this.electronContamination)
+                return
+            end
+            [this.electronSpectrumModel, this.electronSpectrumMessage] = ...
+                matRad_VirtualSourceModel.resolveSpectrum(this.electronContamination.spectrum, machine);
+            if ~isempty(this.electronSpectrumModel) && ~strcmp(this.electronSpectrumModel.particle, 'electron')
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The electron contamination of the %s needs an electron spectrum, not a %s spectrum.', this.name, ...
+                                     this.electronSpectrumModel.particle);
+            end
+        end
+
+        function validateElectronContamination(this)
+            % Checks the particle source of the contamination electrons;
+            % called by the validation of the subclasses
+            matRad_cfg = MatRad_Config.instance();
+            electrons = this.electronContamination;
+            if isempty(electrons)
+                this.electronContamination = [];
+                return
+            end
+            required = {'type', 'spectrum', 'particleRatio', 'lateralParts'};
+            if ~isstruct(electrons) || ~isscalar(electrons) || ~all(isfield(electrons, required)) || ...
+                    ~strcmp(electrons.type, 'particleSource')
+                matRad_cfg.dispError('The electron contamination of the %s must be a particle source (type ''particleSource'') with %s.', ...
+                                     this.name, strjoin(required(2:end), ', '));
+            end
+            if ~(ischar(electrons.spectrum) || isstruct(electrons.spectrum) || isa(electrons.spectrum, 'matRad_FluenceSpectrum'))
+                matRad_cfg.dispError('The electron contamination of the %s needs a spectrum id, struct or object.', this.name);
+            end
+            matRad_VirtualSourceModel.checkNonNegative(electrons.particleRatio, 'electronContamination.particleRatio');
+            names = {'referenceDistance', 'fieldSize'};
+            for i = 1:numel(names)
+                if isfield(electrons, names{i}) && ~isempty(electrons.(names{i}))
+                    matRad_VirtualSourceModel.checkNonNegative(electrons.(names{i}), ['electronContamination.' names{i}]);
+                end
+            end
+            parts = electrons.lateralParts;
+            if ~isstruct(parts) || isempty(parts) || ~all(isfield(parts, this.lateralPartFields))
+                matRad_cfg.dispError('The electron contamination of the %s needs lateralParts with the fields %s.', this.name, ...
+                                     strjoin(this.lateralPartFields, ', '));
+            end
+            for i = 1:numel(parts)
+                checkElectronPart(this, parts(i));
+            end
+            if ~(sum([parts.weight]) > 0)
+                matRad_cfg.dispError('The weights of the lateral parts of the electron contamination of the %s must have a positive sum.', this.name);
+            end
+        end
+
+        function checkElectronPart(this, part)
+            % Checks one lateral part of the electron contamination
+            valid = isnumeric(part.weight) && isscalar(part.weight) && isfinite(part.weight) && part.weight >= 0;
+            form = '';
+            if ischar(part.form)
+                form = part.form;
+            end
+            switch form
+                case 'source'
+                    valid = valid && isnumeric(part.planeDistance) && isscalar(part.planeDistance) && part.planeDistance >= 0 && ...
+                        ((strcmp(part.shape, 'disc') && isscalar(part.radius) && part.radius >= 0) || ...
+                         (strcmp(part.shape, 'gaussian') && isscalar(part.fwhm) && part.fwhm >= 0)) && ...
+                        (strcmp(part.aim, 'openField') || (strcmp(part.aim, 'target') && isscalar(part.aimFWHM) && part.aimFWHM >= 0));
+                case 'apertureConvolution'
+                    valid = valid && isnumeric(part.fwhm) && isscalar(part.fwhm) && part.fwhm >= 0;
+                otherwise
+                    valid = false;
+            end
+            if ~valid
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError(['Every part of the electron contamination of the %s must be of form ''source'' (planeDistance, shape ' ...
+                                      '''disc'' with radius or ''gaussian'' with fwhm, aim ''target'' with aimFWHM or ''openField'', weight) ' ...
+                                      'or ''apertureConvolution'' (fwhm, weight).'], this.name);
+            end
         end
 
     end
@@ -550,6 +686,27 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             names = {'shortName', 'name', 'possibleRadiationModes', 'inferredProperties', 'isBound', 'spectrumModel', ...
                      'spectrumMessage', 'electronSpectrumModel', 'electronSpectrumMessage', 'spectrumModels', 'spectrumMessages', ...
                      'sourceAxisDistance'};
+        end
+
+        function value = checkNonNegative(value, parameterName)
+            % Returns value as double if it is a non-negative finite
+            % scalar, else raises an error naming the parameter
+            if ~(isnumeric(value) && isscalar(value) && isreal(value) && isfinite(value) && value >= 0)
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The source model parameter %s must be a non-negative scalar.', parameterName);
+            end
+            value = double(value);
+        end
+
+        function [spectrum, msg] = resolveSpectrum(reference, machine)
+            % Spectrum object of a spectrum id in the machine or of a
+            % spectrum struct or object
+            if ischar(reference)
+                [spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine, reference);
+            else
+                spectrum = matRad_FluenceSpectrum.create(reference);
+                msg = '';
+            end
         end
 
         function [terma, mu] = termaPerPhoton(spectrum, depths, mu)
