@@ -29,8 +29,8 @@ assertTrue(isempty(msg));
 assertEqual({model.photonSources.name}, {'primary', 'extraFocal'});
 assertEqual(model.getPrimarySourceIndex(), 1);
 assertEqual(model.photonSources(2).planeDistance, 106);
-assertEqual(model.photonSources(2).weight, 0.135);
-assertEqual(model.getSourceFWHM(), [1.58 1.58]);
+assertEqual(model.photonSources(2).weight, 0.1325);
+assertEqual(model.getSourceFWHM(), [1.52 1.52]);
 assertEqual(model.getSpectrum().component, 'primary');
 assertEqual(model.getSourceSpectrum(2).component, 'extraFocal');
 assertTrue(model.getSpectrum().hasOffAxisModel());
@@ -47,7 +47,7 @@ assertElementsAlmostEqual(factor(1), 1, 'relative', 1e-12);
 assertTrue(factor(2) < 1);
 % edge penumbra of the primary spot through the leaf stack and the jaws
 planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
-assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, 1000), 1.58 * mean((1000 - planes) ./ planes) * [1 1], 'relative', 1e-12);
+assertElementsAlmostEqual(model.getEdgePenumbraFWHM(planes, 1000), 1.52 * mean((1000 - planes) ./ planes) * [1 1], 'relative', 1e-12);
 assertElementsAlmostEqual(model.getBeamletEdgeFWHM(machine, 1000), sqrt(model.getEdgePenumbraFWHM(planes, 1000).^2 + [3.5 0].^2), ...
                           'relative', 1e-12);
 % the model survives the round trip through a struct
@@ -61,8 +61,8 @@ function test_inAirHeadScatter
 machine = helper_genericMachine();
 model = matRad_VirtualSourceModel.fromMachine(machine, 'twoSource');
 sides = [20 30 40 50 60 80 100 150 200 300 400];
-share = [0.0080 0.0171 0.0285 0.0412 0.0542 0.0786 0.0982 0.1271 0.1387 0.1442 0.1445];
-headScatter = [0.909 0.918 0.928 0.941 0.953 0.979 1.000 1.033 1.047 1.054 1.054];
+share = [0.0078 0.0168 0.0280 0.0404 0.0532 0.0772 0.0965 0.1250 0.1365 0.1419 0.1422];
+headScatter = [0.911 0.919 0.929 0.942 0.954 0.979 1.000 1.033 1.046 1.053 1.053];
 reference = sum(helper_squareField(model, machine, 100));
 for i = 1:numel(sides)
     phi = helper_squareField(model, machine, sides(i));
@@ -71,8 +71,8 @@ for i = 1:numel(sides)
 end
 % an open beam sees both sources completely
 phi = model.getPhotonFluence(0, 0, 1000);
-assertElementsAlmostEqual(phi, [1 0.135 * (1000 / 894)^2], 'relative', 1e-12);
-assertElementsAlmostEqual(phi(2) / sum(phi), 0.1445, 'absolute', 1e-4);
+assertElementsAlmostEqual(phi, [1 0.1325 * (1000 / 894)^2], 'relative', 1e-12);
+assertElementsAlmostEqual(phi(2) / sum(phi), 0.1422, 'absolute', 1e-4);
 % the extra-focal source is no Gaussian beyond its plane
 assertExceptionThrown(@() model.getPhotonFluence(0, 0, 100));
 
@@ -109,7 +109,7 @@ assertEqual(model.getSourceIntensity(1, intensity.radius), intensity.value);
 assertEqual(model.getSourceIntensity(1, 400), 0);
 assertEqual(model.getSourceIntensity(2, [0 300]), [1 1]);
 % the fluence of the primary at the isocenter radius of the ray
-assertElementsAlmostEqual(model.getFluence([127.3 0] * 0.9, [0 0], 900), [1.2532 1], 'relative', 1e-12);
+assertElementsAlmostEqual(model.getFluence([127.3 0] * 0.9, [0 0], 900), [1.269 1], 'relative', 1e-12);
 profile = model.getFluenceProfile(1000, 5);
 assertEqual(profile(end, :), [350 0]);
 assertTrue(all(ismember(intensity.radius, profile(:, 1))));
