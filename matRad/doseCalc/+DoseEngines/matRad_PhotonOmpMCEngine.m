@@ -3,6 +3,20 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
     % for more information see superclass
     % DoseEngines.matRad_MonteCarloEngineAbstract
     %
+    % The photons are taken from the virtual source model of the machine
+    % (pln.propDoseCalc.sourceModel, see matRad_VirtualSourceModel.select;
+    % default: the Tacke model, inferred from the pencil beam data if the
+    % machine has none): each beamlet starts in its Gaussian focal spot,
+    % is aimed at the beamlet at the collimator (machine.meta.SCD) and
+    % carries the reference spectrum of the model. The beamlet doses are
+    % weighted with the fluence of the model at the beamlet center in the
+    % isocenter plane, times the TERMA at softeningReferenceDepth of the
+    % spectrum at the off-axis angle of the beamlet relative to the
+    % reference spectrum (getTermaSofteningFactor; a depth independent
+    % approximation of the off-axis softening, since ompMC reads a single
+    % spectrum). The electron contamination and the output correction of a
+    % model are not simulated.
+    %
     % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     %
     % Copyright 2019-2026 the matRad development team.
@@ -20,6 +34,7 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
         possibleRadiationModes = 'photons'
         name = 'ompMC'
         shortName = 'ompMC'
+        supportedSourceModels = {'tacke'} % virtual source model types the engine can use, in the order of preference
     end
 
     properties (SetAccess = public, GetAccess = public)
@@ -32,6 +47,8 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
         absCalibrationFactor = 3.49056 * 1e12  % Approximate!
 
         omcFolder
+
+        sourceModel = [] % virtual source model (type, struct or object), empty: the first supported model of the machine
     end
 
     properties (SetAccess = protected, GetAccess = public)
@@ -42,6 +59,16 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
         cubeHU          % resamples HU cube
         cubeRho         % density cube
         cubeMatIx       % material assignment
+
+        activeSourceModel   % virtual source model object (matRad_VirtualSourceModel) of the dose calculation
+        bixelFluence        % relative fluence of the source model at the beamlet centers in the isocenter plane, times the off-axis softening factor
+        sourceSpectrumFile  % temporary spectrum file of the source model read by ompMC
+    end
+
+    properties (Constant, Access = protected)
+        maxSpectrumBins = 150 % largest number of energy bins of the spectrum file (ompMC reads at most 200)
+        softeningReferenceDepth = 100 % depth [mm] in water of the off-axis softening factor of the beamlets
+        softeningRadiusSpacing = 5 % spacing [mm] of the radii in the isocenter plane at which the softening factor is evaluated
     end
 
     properties (Constant)
@@ -124,6 +151,7 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
             % run initDoseCalc as usual
             dij = this.initDoseCalc(ct, cst, stf);
+            spectrumFileCleanup = onCleanup(@() this.deleteSourceSpectrumFile()); %#ok<NASGU>
 
             % ompMC for matRad returns dose/history * nHistories.
 
@@ -204,11 +232,14 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                         matRad_cfg.dispError(errorString);
                     end
 
-                    % Calibrate the dose with above factor
+                    % Calibrate the dose with above factor and weight the
+                    % beamlets with the fluence of the source model
                     scenIx = {ctScen, shiftScen, rangeShiftScen};
-                    dij.physicalDose{scenIx{:}} = dij.physicalDose{scenIx{:}} * calibrationFactor;
+                    numBixels = numel(this.bixelFluence);
+                    fluenceWeights = spdiags(calibrationFactor * this.bixelFluence(:), 0, numBixels, numBixels);
+                    dij.physicalDose{scenIx{:}} = dij.physicalDose{scenIx{:}} * fluenceWeights;
                     if isfield(dij, 'physicalDose_MCvar')
-                        dij.physicalDose_MCvar{scenIx{:}} = dij.physicalDose_MCvar{scenIx{:}} * calibrationFactor^2;
+                        dij.physicalDose_MCvar{scenIx{:}} = dij.physicalDose_MCvar{scenIx{:}} * fluenceWeights.^2;
                     end
 
                     if this.calcDoseDirect
@@ -239,6 +270,9 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
             dij.numHistoriesPerBeamlet = this.numHistoriesPerBeamlet;
 
+            %% Virtual source model, its spectrum and fluence
+            this.initSourceModel(stf);
+
             %% Setup OmpMC options / parameters
             this.setOmpMCoptions();
 
@@ -257,6 +291,56 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             end
 
             this.getOmpMCsource(tmpStf);
+        end
+
+    end
+
+    methods (Access = protected)
+
+        function initSourceModel(this, stf)
+            % Selects the virtual source model, writes its reference
+            % spectrum to a temporary spectrum file and evaluates its
+            % fluence at the beamlet centers
+            matRad_cfg = MatRad_Config.instance();
+            [this.activeSourceModel, msg] = matRad_VirtualSourceModel.select(this.machine, this.sourceModel, this.supportedSourceModels, this.name);
+            model = this.activeSourceModel;
+            if ~isempty(model.inferredProperties)
+                matRad_cfg.dispWarning('%s', msg);
+            elseif ~isempty(msg)
+                matRad_cfg.dispInfo('%s\n', msg);
+            end
+            spectrum = model.getSpectrum();
+            if ~strcmp(spectrum.particle, 'photon')
+                matRad_cfg.dispError('The ompMC engine needs a photon spectrum, not a %s spectrum.', spectrum.particle);
+            end
+            reference = spectrum.getReferenceSpectrum();
+            edges = reference.energyEdges;
+            if numel(edges) - 1 > this.maxSpectrumBins
+                edges = linspace(edges(1), edges(end), this.maxSpectrumBins + 1);
+            end
+            this.deleteSourceSpectrumFile();
+            this.sourceSpectrumFile = [tempname() '_matRad_ompMC.spectrum'];
+            spectrum.writeEgsnrcSpectrum(this.sourceSpectrumFile, 'reference', edges, ' ');
+
+            rayPos = arrayfun(@(beam) vertcat(beam.ray.rayPos_bev), stf, 'UniformOutput', false);
+            rayPos = vertcat(rayPos{:});
+            SAD = this.machine.meta.SAD;
+            fluence = model.getFluence(rayPos(:, 1), rayPos(:, 3), SAD);
+
+            % off-axis softening, interpolated between radii in the
+            % isocenter plane
+            rayRadius = sqrt(rayPos(:, 1).^2 + rayPos(:, 3).^2);
+            radius = 0:this.softeningRadiusSpacing:max(rayRadius) + this.softeningRadiusSpacing;
+            softening = model.getTermaSofteningFactor(matRad_FluenceSpectrum.offAxisAngleFromIsoDistance(radius, SAD), this.softeningReferenceDepth);
+            this.bixelFluence = fluence .* interp1(radius(:), softening(:), rayRadius, 'linear');
+        end
+
+        function deleteSourceSpectrumFile(this)
+            % Deletes the temporary spectrum file of the source model
+            if ~isempty(this.sourceSpectrumFile) && exist(this.sourceSpectrumFile, 'file') == 2
+                delete(this.sourceSpectrumFile);
+            end
+            this.sourceSpectrumFile = [];
         end
 
     end
@@ -295,12 +379,13 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             obj.ompMCoptions.nBatches = 10;
             obj.ompMCoptions.randomSeeds = [97 33];
 
-            % start source definition
-            obj.ompMCoptions.spectrumFile       = [obj.omcFolder filesep 'spectra' filesep 'mohan6.spectrum'];
+            % start source definition: Gaussian focal spot (mean of its
+            % widths) and spectrum of the source model
+            obj.ompMCoptions.spectrumFile       = obj.sourceSpectrumFile;
             obj.ompMCoptions.monoEnergy         = 0.1;
             obj.ompMCoptions.charge             = 0;
             obj.ompMCoptions.sourceGeometry     = 'gaussian';
-            obj.ompMCoptions.sourceGaussianWidth = obj.getSourceWidthFromPenumbra ./ obj.scale;
+            obj.ompMCoptions.sourceGaussianWidth = mean(obj.activeSourceModel.getSourceFWHM()) / sqrt(8 * log(2)) / obj.scale;
 
             % start MC transport
             obj.ompMCoptions.dataFolder   = [obj.omcFolder filesep 'data' filesep];
@@ -315,21 +400,6 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
             % Output folders
             obj.ompMCoptions.outputFolder = [obj.omcFolder filesep 'output' filesep];
-        end
-
-        function sigmaGauss = getSourceWidthFromPenumbra(obj)
-            % gaussian filter to model penumbra from (measured) machine output / see diploma thesis siggel 4.1.2
-            matRad_cfg = MatRad_Config.instance();
-
-            if isfield(obj.machine.data, 'penumbraFWHMatIso')
-                penumbraFWHM = obj.machine.data.penumbraFWHMatIso;
-            else
-                penumbraFWHM = 5;
-                matRad_cfg.dispWarning('photon machine file does not contain measured penumbra width in machine.data.penumbraFWHMatIso. Assuming 5 mm.');
-            end
-
-            sourceFWHM = penumbraFWHM * obj.machine.meta.SCD / (obj.machine.meta.SAD - obj.machine.meta.SCD);
-            sigmaGauss = sourceFWHM / sqrt(8 * log(2)); % [mm]
         end
 
         function obj = materialConversion(obj, ctGrid, doseGrid, ct)
@@ -551,11 +621,26 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             end
 
             checkMeta = all(isfield(machine.meta, {'SAD', 'SCD'}));
-
-            if checkMeta
-                available = true;
-                msg = 'The ompMC machine is not representing the machine exactly and approximates it with a virtual Gaussian source and generic primary fluence & 6 MV energy spectrum!';
+            if ~checkMeta
+                return
             end
+
+            sourceModel = [];
+            if isstruct(pln) && isfield(pln, 'propDoseCalc')
+                sourceModel = matRad_getFieldOrDefault(pln.propDoseCalc, 'sourceModel', []);
+            end
+            try
+                [model, msg] = matRad_VirtualSourceModel.select(machine, sourceModel, DoseEngines.matRad_PhotonOmpMCEngine.supportedSourceModels, ...
+                                                                DoseEngines.matRad_PhotonOmpMCEngine.name);
+                model.getSpectrum();
+            catch err
+                msg = sprintf('Invalid photon source model: %s', err.message);
+                return
+            end
+            available = true;
+            msg = strtrim(sprintf(['%s The ompMC engine approximates the machine with the virtual source model without the collimator ' ...
+                                   'geometry and the electron contamination, and the off-axis softening with a depth independent ' ...
+                                   'factor.'], msg));
         end
 
         function compileOmpMCInterface(dest, omcFolder)

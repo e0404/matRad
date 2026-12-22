@@ -9,8 +9,9 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     % derive from matRad_PhotonSpectrum, which fixes the particle to photons
     % (matRad_PhotonSpectrumFippel, matRad_PhotonSpectrumAliRogers).
     %
-    % Spectra are stored in the machine data as plain structs (e.g.
-    % machine.data.energySpectrum) with a field type that names the
+    % Spectra are stored in the machine data as plain structs (one per id
+    % in machine.data.spectra, e.g. machine.data.spectra.total, see
+    % fromMachine) with a field type that names the
     % subclass by its shortName and the parameters of the subclass. create()
     % turns such a struct, an EGSnrc spectrum file or a spectrum object into
     % a spectrum object, and struct() converts a spectrum back. The stored
@@ -81,9 +82,12 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
     %                   particles that leave the treatment head, as needed
     %                   by single-source models such as the collapsed cone
     %                   engine), 'primary' (particles that trace back to the
-    %                   target spot) or 'headScatter' (particles scattered
-    %                   in the treatment head, e.g. in the flattening
-    %                   filter, the primary collimator and the jaws)
+    %                   target spot), 'extraFocal' (particles scattered in
+    %                   the treatment head, e.g. in the flattening filter,
+    %                   the primary collimator and the jaws) or
+    %                   'contamination' (charged particles from the head
+    %                   and the air, e.g. the contamination electrons of a
+    %                   photon beam)
     %   fieldSize:      side length [mm] of the square field, in the plane
     %                   referenceDistance from the source, in which the
     %                   spectrum was determined, empty if not given. The
@@ -340,6 +344,12 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             energy = sum(spectrum.fluence .* spectrum.energy);
         end
 
+        function tf = hasOffAxisModel(this)
+            % True if the spectrum varies with the off-axis angle (off-axis
+            % softening or own off-axis data)
+            tf = this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'none');
+        end
+
         function s = softeningFactor(this, offAxisAngle)
             % Factor s(theta) by which the energies of the central axis
             % spectrum are scaled at the off-axis angle theta [deg]
@@ -382,14 +392,35 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             t = interp1(model.radius, model.massThickness, min(r, model.radius(end)), 'linear');
         end
 
-        function writeEgsnrcSpectrum(this, fileName, offAxisAngle, energyEdges)
+        function writeEgsnrcSpectrum(this, fileName, offAxisAngle, energyEdges, separator)
             % Writes the binned spectrum as EGSnrc spectrum file (counts
             % per bin), e.g. as source spectrum for Monte Carlo engines
+            %
+            % call:
+            %   this.writeEgsnrcSpectrum(fileName)
+            %   this.writeEgsnrcSpectrum(fileName, offAxisAngle, energyEdges)
+            %   this.writeEgsnrcSpectrum(fileName, offAxisAngle, energyEdges, separator)
+            %
+            % input:
+            %   fileName:       file to write
+            %   offAxisAngle:   off-axis angle [deg] or 'reference', see
+            %                   getBinnedSpectrum. Default: 0
+            %   energyEdges:    bin edges [MeV]. Default: the native binning
+            %   separator:      separator of the numbers in a line. Default:
+            %                   ', ' (EGSnrc); readers that accept spaces
+            %                   only (e.g. ompMC) need ' '
             if nargin < 3
                 offAxisAngle = 0;
             end
             if nargin < 4
                 energyEdges = [];
+            end
+            if nargin < 5
+                separator = ', ';
+            end
+            if ~ischar(separator) || isempty(separator) || any(~ismember(separator, ', '))
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('The separator of an EGSnrc spectrum file must consist of commas and spaces.');
             end
             spectrum = this.getBinnedSpectrum(offAxisAngle, energyEdges);
             fid = fopen(fileName, 'w');
@@ -408,8 +439,8 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                 position = sprintf('%g deg off axis', spectrum.offAxisAngle);
             end
             fprintf(fid, '%s, %s (%s), plane %s, %s (matRad)\n', this.name, this.particle, this.component, plane, position);
-            fprintf(fid, '%d, %.8g, 0\n', numel(spectrum.fluence), spectrum.energyEdges(1));
-            fprintf(fid, '%.8g, %.10g\n', [spectrum.energyEdges(2:end); spectrum.fluence]);
+            fprintf(fid, ['%d' separator '%.8g' separator '0\n'], numel(spectrum.fluence), spectrum.energyEdges(1));
+            fprintf(fid, ['%.8g' separator '%.10g\n'], [spectrum.energyEdges(2:end); spectrum.fluence]);
         end
 
         function s = struct(this)
@@ -459,11 +490,6 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             transmission = exp(-matRad_FluenceSpectrum.massAttenuation(material, pieceCenters) * massThickness);
             pieceFluence = double(this.centralAxisBinFluence(pieceEdges)) .* transmission;
             fluence = accumarray(pieceBin(:), pieceFluence(:), [numel(energyEdges) - 1 1])';
-        end
-
-        function tf = hasOffAxisModel(this)
-            % True if the spectrum varies with the off-axis angle
-            tf = this.hasOffAxisTable() || ~strcmp(this.offAxisSoftening.type, 'none');
         end
 
         function tf = hasOffAxisTable(this) %#ok<MANU>
@@ -622,7 +648,71 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
         function names = componentNames()
             % Components of the beam a spectrum can hold, see the class
             % description
-            names = {'total', 'primary', 'headScatter'};
+            names = {'total', 'primary', 'extraFocal', 'contamination'};
+        end
+
+        function [spectrum, msg] = fromMachine(machine, id)
+            % Returns the spectrum stored under an id in the machine data
+            %
+            % call:
+            %   [spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine)
+            %   [spectrum, msg] = matRad_FluenceSpectrum.fromMachine(machine, id)
+            %
+            % input:
+            %   machine:    matRad machine struct
+            %   id:         name of the spectrum in machine.data.spectra.
+            %               Default: 'total'
+            %
+            % output:
+            %   spectrum:   spectrum object, empty if the machine holds no
+            %               such spectrum
+            %   msg:        reason for an empty spectrum, or a note on the
+            %               spectrum used
+            %
+            % The spectra of a machine are stored once in
+            % machine.data.spectra.<id> (e.g. total, primary, extraFocal,
+            % electronContamination) and referenced by the source models.
+            % The id 'total' falls back to machine.data.energySpectrum and,
+            % for photon machines without spectrum, to the generic
+            % Ali-Rogers spectrum of the nominal energy machine.data.energy
+            % (4 to 25 MV) with or without flattening filter
+            % (machine.data.hasFlatteningFilter, default true), see
+            % matRad_PhotonSpectrumAliRogers.fromNominalEnergy.
+            if nargin < 2
+                id = 'total';
+            end
+            spectrum = [];
+            msg = '';
+            data = struct();
+            if isstruct(machine) && isfield(machine, 'data') && isstruct(machine.data) && isscalar(machine.data)
+                data = machine.data;
+            end
+            if isfield(data, 'spectra') && isstruct(data.spectra) && isfield(data.spectra, id)
+                spectrum = matRad_FluenceSpectrum.create(data.spectra.(id));
+                return
+            end
+            if ~strcmp(id, 'total')
+                msg = sprintf('The machine contains no spectrum ''%s'' in machine.data.spectra.', id);
+                return
+            end
+            if isfield(data, 'energySpectrum')
+                spectrum = matRad_FluenceSpectrum.create(data.energySpectrum);
+                return
+            end
+            isPhoton = isfield(machine, 'meta') && isfield(machine.meta, 'radiationMode') && strcmp(machine.meta.radiationMode, 'photons');
+            if ~isPhoton || ~isfield(data, 'energy')
+                msg = 'The machine contains no spectrum ''total'' in machine.data.spectra.';
+                return
+            end
+            hasFlatteningFilter = matRad_getFieldOrDefault(data, 'hasFlatteningFilter', true);
+            try
+                spectrum = matRad_PhotonSpectrumAliRogers.fromNominalEnergy(data.energy, hasFlatteningFilter);
+                filterNames = {'flattening filter free', 'flattened'};
+                msg = sprintf('The machine contains no energy spectrum, the generic %g MV %s spectrum of Ali and Rogers is used.', ...
+                              data.energy, filterNames{1 + logical(hasFlatteningFilter)});
+            catch err
+                msg = err.message;
+            end
         end
 
         function spectrum = create(input)
@@ -744,8 +834,14 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
             % Mass attenuation coefficient [cm^2/g] of 'aluminium' (1.56 keV
             % to 30 MeV) or 'tungsten' (69.5 keV to 30 MeV) at the photon
             % energies [MeV], parameterizations of Ali and Rogers (2012,
-            % table 3)
+            % table 3), or of 'water' (NIST XCOM, total attenuation with
+            % coherent scattering, 0.1 to 30 MeV, interpolated log-log)
             switch material
+                case 'water'
+                    tableEnergy = [0.1 0.15 0.2 0.3 0.4 0.5 0.6 0.8 1 1.25 1.5 2 3 4 5 6 8 10 15 20 30];
+                    tableMu = [0.1707 0.1505 0.137 0.1186 0.1061 0.09687 0.08956 0.07865 0.07072 0.06323 0.05754 0.04942 ...
+                               0.03969 0.03403 0.03031 0.0277 0.02429 0.02219 0.01941 0.01813 0.0171];
+                    mu = exp(interp1(log(tableEnergy), log(tableMu), log(energy), 'linear', 'extrap'));
                 case 'aluminium'
                     a = [6.107e-2 1.694e-2 -2.390e-3 3.116e-4 5.286e-4 2.507e-5];
                     b = [1 7.769e-1 2.434e-1 3.838e-2 3.042e-3 9.686e-5];
@@ -757,7 +853,7 @@ classdef (Abstract) matRad_FluenceSpectrum < handle
                     mu = exp(polyval(fliplr(a), energy) ./ polyval(fliplr(b), energy));
                 otherwise
                     matRad_cfg = MatRad_Config.instance();
-                    matRad_cfg.dispError('No mass attenuation coefficients for ''%s'', use ''aluminium'' or ''tungsten''.', material);
+                    matRad_cfg.dispError('No mass attenuation coefficients for ''%s'', use ''aluminium'', ''tungsten'' or ''water''.', material);
             end
         end
 
