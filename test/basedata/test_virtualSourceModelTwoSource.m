@@ -33,6 +33,7 @@ assertEqual(model.photonSources(2).weight, 0.1325);
 assertEqual(model.getSourceFWHM(), [1.52 1.52]);
 assertEqual(model.getSpectrum().component, 'primary');
 assertEqual(model.getSourceSpectrum(2).component, 'extraFocal');
+assertTrue(model.hasSpectrum());
 assertTrue(model.getSpectrum().hasOffAxisModel());
 assertFalse(model.getSourceSpectrum(2).hasOffAxisModel());
 assertEqual(model.getElectronSpectrum().particle, 'electron');

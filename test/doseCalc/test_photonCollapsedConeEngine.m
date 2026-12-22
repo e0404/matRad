@@ -353,6 +353,28 @@ pln.propDoseCalc.energySpectrum = fullfile(tempdir(), 'matRad_noSuchSpectrum.spe
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
 
+function test_explicitSpectrumWithoutModelSpectrum
+% a given spectrum replaces the one of a source model whose spectrum cannot be
+% resolved (e.g. nominal energy outside of the generic spectra); without
+% spectrum of the model there is no off-axis softening of the TERMA
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+machine = matRad_loadMachine(pln);
+pln.propDoseCalc.sourceModel = machine.data.sourceModels.tacke;
+pln.propDoseCalc.sourceModel.type = 'tacke';
+pln.propDoseCalc.sourceModel.spectrum = 'noSuchSpectrum';
+assertFalse(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
+
+pln.propDoseCalc.energySpectrum = struct('energy', 2, 'fluence', 1);
+assertTrue(DoseEngines.matRad_PhotonCollapsedConeEngine.isAvailable(pln, machine));
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+dij = engine.calcDoseInfluence(ct, cst, stf);
+assertTrue(nnz(dij.physicalDose{1}) > 0);
+assertFalse(engine.activeSourceModel.hasSpectrum());
+assertTrue(isempty(engine.termaSoftening));
+assertEqual(engine.kernelSpectrumInfo.kernelWeights, double(engine.kernelSpectrumInfo.kernelEnergies == 2));
+
 function test_sourceModelOfMachine
 % the Generic machine has a Tacke model: the bixel edges are blurred by the
 % focal spot projected through the MLC leaf stack and, at the leaf ends,

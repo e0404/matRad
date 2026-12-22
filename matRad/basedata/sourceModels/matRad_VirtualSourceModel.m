@@ -63,7 +63,8 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
     %   of a plane, or as radial profile
     % - getSpectrum / getBinnedSpectrum: the photon spectrum object (its
     %   reference spectrum is the one of a broad reference field) and the
-    %   spectrum at an off-axis angle that belongs to the fluence
+    %   spectrum at an off-axis angle that belongs to the fluence;
+    %   hasSpectrum tells if the machine holds it
     % - getTermaSofteningFactor: TERMA in water of the off-axis spectrum
     %   relative to the central axis spectrum, the correction of engines
     %   that transport a single spectrum
@@ -144,6 +145,12 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
         function spectrum = getSpectrum(this) %#ok<STOUT>
             % Photon spectrum object (matRad_FluenceSpectrum) of the model
             throw(MException('MATLAB:class:AbstractMember', 'getSpectrum of %s needs to be implemented.', class(this)));
+        end
+
+        function available = hasSpectrum(this) %#ok<STOUT>
+            % True if the machine holds the photon spectrum of the model, so
+            % that getSpectrum and getBinnedSpectrum can be used
+            throw(MException('MATLAB:class:AbstractMember', 'hasSpectrum of %s needs to be implemented.', class(this)));
         end
 
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges) %#ok<STOUT,INUSD>

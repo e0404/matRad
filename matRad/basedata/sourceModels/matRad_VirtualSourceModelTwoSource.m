@@ -149,6 +149,13 @@ classdef matRad_VirtualSourceModelTwoSource < matRad_VirtualSourceModel
             spectrum = this.getSourceSpectrum(this.getPrimarySourceIndex());
         end
 
+        function available = hasSpectrum(this)
+            % True if the machine holds the photon spectrum of the primary
+            % source
+            checkBound(this);
+            available = ~isempty(this.spectrumModels{this.getPrimarySourceIndex()});
+        end
+
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
             % Binned spectrum of the primary photons at the off-axis angle
             % [deg] or the reference spectrum (offAxisAngle 'reference'), see

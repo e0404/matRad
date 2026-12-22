@@ -145,6 +145,12 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             spectrum = this.spectrumModel;
         end
 
+        function available = hasSpectrum(this)
+            % True if the machine holds the photon spectrum of the model
+            checkBound(this);
+            available = ~isempty(this.spectrumModel);
+        end
+
         function spectrum = getBinnedSpectrum(this, offAxisAngle, energyEdges)
             % Binned photon spectrum at the off-axis angle [deg] or the
             % reference spectrum (offAxisAngle 'reference'), see

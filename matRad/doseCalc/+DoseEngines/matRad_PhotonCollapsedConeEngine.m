@@ -251,9 +251,14 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             this.penumbraFWHM = model.getBeamletEdgeFWHM(this.machine, SAD);
             this.fluenceProfile = model.getFluenceProfile(SAD, this.fluenceProfileSpacing);
 
+            this.termaSoftening = [];
+            if ~isempty(this.energySpectrum) && ~model.hasSpectrum()
+                % the given spectrum is enough for the kernel (initKernel)
+                matRad_cfg.dispInfo('The source model has no photon spectrum, the TERMA is calculated without off-axis softening.\n');
+                return
+            end
             radius = 0:this.softeningRadiusSpacing:this.fluenceProfile(end, 1) + this.softeningRadiusSpacing;
             factor = model.getTermaSofteningFactor(matRad_FluenceSpectrum.offAxisAngleFromIsoDistance(radius, SAD), this.softeningDepths);
-            this.termaSoftening = [];
             if any(abs(factor(:) - 1) > 1e-12)
                 this.termaSoftening = struct('radius', radius(:), 'depth', this.softeningDepths(:), 'factor', factor);
             end
