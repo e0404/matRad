@@ -94,6 +94,11 @@ if strcmp(pln.radiationMode, 'photons')
                               'Use ''siochi'' for VMAT plans.'], sequencer.shortName);
     end
 
+    if strcmp(matRad_getFieldOrDefault(dij, 'primaryFluence', ''), 'uniform')
+        matRad_cfg.dispWarning(['The dij was calculated with a uniform primary fluence (bixelPrimaryFluence = ''uniform''), so the apertures ' ...
+                                'will not deliver the planned dose.']);
+    end
+
     sequence = sequencer.sequence(resultGUI.w, stf);
     if ~isempty(dij)
         % merge the computed dose cubes into resultGUI instead of overwriting

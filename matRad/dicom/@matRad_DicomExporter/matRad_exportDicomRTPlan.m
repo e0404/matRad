@@ -320,7 +320,9 @@ for iBeam = 1:numOfBeams
         matRad_cfg.dispError('Multiple photon energies per beam are currently not supported!');
     end
 
-    % IMRT shapes. Only step & shoot IMRT support, no VMAT
+    % IMRT shapes. Only step & shoot IMRT support, no VMAT. Each shape needs
+    % a control point at its start and one at its end, since the leaves move
+    % at constant speed between control points with different positions
     numOfShapes = currBeamApertures.numOfShapes;
     cumulativeMetersetWeight = 0;
     ctrlSeq = struct();
@@ -328,7 +330,7 @@ for iBeam = 1:numOfBeams
         currShape = currBeamApertures.shape(iShape);
 
         currCtrlSeqItem = struct();
-        currCtrlSeqItem.ControlPointIndex = iShape - 1;
+        currCtrlSeqItem.ControlPointIndex = 2 * iShape - 2;
         if iShape == 1
             currCtrlSeqItem = matRad_addInitialControlPointGeometry(currCtrlSeqItem, obj.stf(iBeam));
             currCtrlSeqItem.TableTopEccentricAngle = 0;
@@ -345,26 +347,24 @@ for iBeam = 1:numOfBeams
         currCtrlSeqItem.BeamLimitingDevicePositionSequence.Item_1.RTBeamLimitingDeviceType = 'MLCX';
         currCtrlSeqItem.BeamLimitingDevicePositionSequence.Item_1.LeafJawPositions = [leftLeafPos; rightLeafPos];
 
-        % Zero for the first control point, the delivered shape weight
-        % is accumulated in the next one
         currCtrlSeqItem.CumulativeMetersetWeight = cumulativeMetersetWeight;
-        cumulativeMetersetWeight = cumulativeMetersetWeight + currShape.weight;
+        ctrlSeq.(sprintf('Item_%d', 2 * iShape - 1)) = currCtrlSeqItem;
 
-        ctrlSeq.(sprintf('Item_%d', iShape)) = currCtrlSeqItem;
+        cumulativeMetersetWeight = cumulativeMetersetWeight + currShape.weight;
+        finalCtrlSeqItem = struct('ControlPointIndex', 2 * iShape - 1);
+        finalCtrlSeqItem.BeamLimitingDevicePositionSequence = currCtrlSeqItem.BeamLimitingDevicePositionSequence;
+        finalCtrlSeqItem.CumulativeMetersetWeight = cumulativeMetersetWeight;
+        ctrlSeq.(sprintf('Item_%d', 2 * iShape)) = finalCtrlSeqItem;
     end
 
-    % Final control point only containing the cumulative meterset
-    ctrlSeq.(sprintf('Item_%d', numOfShapes + 1)) = struct('ControlPointIndex', numOfShapes, ...
-                                                           'CumulativeMetersetWeight', cumulativeMetersetWeight);
-
-    beamSeqItem.NumberOfControlPoints = numOfShapes + 1;
+    beamSeqItem.NumberOfControlPoints = 2 * numOfShapes;
     beamSeqItem.ControlPointSequence = ctrlSeq;
     beamSeqItem.FinalCumulativeMetersetWeight = cumulativeMetersetWeight;
 
     beamSeq.(sprintf('Item_%d', iBeam)) = beamSeqItem;
     beamMetersets(iBeam) = cumulativeMetersetWeight;
 
-    matRad_cfg.dispInfo('exported %d Control Points.\n', numOfShapes + 1);
+    matRad_cfg.dispInfo('exported %d Control Points.\n', 2 * numOfShapes);
 end
 
 end

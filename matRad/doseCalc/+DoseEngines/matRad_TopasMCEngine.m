@@ -84,6 +84,8 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
         useEnergySpectrum = false
 
+        photonPhaseSpaceDistance = 460  % [mm] distance of the photon phase space from the source; the simulated MLC starts directly behind it
+
         % Not yet implemented
         % beamletMode = false; %In beamlet mode simulation will be performed for a dose influence matrix (i.e., each beamlet simulates numHistories beamlets)
 
@@ -493,6 +495,99 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
     methods (Access = protected)
 
+        function stf = expandFieldShapes(this, stf)
+            % Turns the segments of field shapes into bixels of one ray, as
+            % the simulation delivers them one after the other, and collects
+            % the positions of the MLC in the field mlc of the ray. Segments
+            % with moving devices are sampled at static positions
+            if ~matRad_FieldShape.isFieldBased(stf)
+                return
+            end
+            matRad_cfg = MatRad_Config.instance();
+            for i = 1:numel(stf)
+                ray = stf(i).ray;
+                if numel(ray) ~= 1 || ~matRad_FieldShape.hasDevices(ray)
+                    matRad_cfg.dispError('The %s engine simulates the MLC and needs segments with devices (shapes) instead of a net map.', this.name);
+                end
+                shapes = matRad_FieldShape.sampleMotion(ray.shapes, matRad_FieldShape.numOfMotionSamples);
+                nShapes = numel(shapes);
+                mlc = this.combineToMLC(shapes);
+                mlc.fieldWidth = 2 * matRad_FieldShape.getHalfExtent(ray);
+                if isfield(ray, 'weight') && ~isempty(ray.weight)
+                    ray.weight = ray.weight(1) * [shapes.weight];
+                end
+                ray = rmfield(ray, 'shapes');
+                ray.mlc = mlc;
+                stf(i).ray = ray;
+                stf(i).numOfBixelsPerRay = nShapes;
+                stf(i).totalNumOfBixels = nShapes;
+            end
+        end
+
+        function mlc = combineToMLC(this, shapes)
+            % Combines the devices of static segments to one MLC with leaves
+            % along x. The jaws lie above the phase space, so the leaves
+            % close what they cover, with leaf pairs split at their edges
+            matRad_cfg = MatRad_Config.instance();
+            nShapes = numel(shapes);
+            boundaries = cell(1, nShapes);
+            positions = cell(1, nShapes);
+            jaws = cell(1, nShapes);
+            edges = [];
+            for k = 1:nShapes
+                devices = shapes(k).devices;
+                if ~iscell(devices)
+                    devices = {devices};
+                end
+                devices = cellfun(@(d) matRad_BeamLimitingDevice.create(d), devices, 'UniformOutput', false);
+                isMLC = cellfun(@(d) isa(d, 'matRad_BeamLimitingDeviceMLC'), devices);
+                if sum(isMLC) > 1 || (any(isMLC) && ~strcmp(devices{isMLC}.orientation, 'X'))
+                    matRad_cfg.dispError('The %s engine only supports field shapes of a single MLC with leaves along x and of jaws.', this.name);
+                end
+                box = [-Inf Inf; -Inf Inf];
+                for d = find(~isMLC)
+                    opening = devices{d}.getOpening();
+                    box = [max(box(:, 1), opening(:, 1)) min(box(:, 2), opening(:, 2))];
+                end
+                if any(isMLC)
+                    boundaries{k} = devices{isMLC}.leafBoundaries(:)';
+                    positions{k} = devices{isMLC}.leafPositions;
+                else
+                    % jaws only: one leaf pair that covers the opening
+                    if any(~isfinite(box(:)))
+                        matRad_cfg.dispError('The jaws of a segment do not bound the field in both directions.');
+                    end
+                    boundaries{k} = [box(2, 1) max(box(2, 2), box(2, 1) + 1)];
+                    positions{k} = box(1, :);
+                end
+                jaws{k} = box;
+                jawEdges = box(2, box(2, :) > boundaries{k}(1) & box(2, :) < boundaries{k}(end));
+                edges = [edges, boundaries{k}, jawEdges]; %#ok<AGROW>
+            end
+
+            mlc.leafBoundaries = unique(round(edges * 1e3) / 1e3);
+            nLeaves = numel(mlc.leafBoundaries) - 1;
+            centers = (mlc.leafBoundaries(1:end - 1) + mlc.leafBoundaries(2:end)) / 2;
+            mlc.leftLeafPos = zeros(nLeaves, nShapes);
+            mlc.rightLeafPos = zeros(nLeaves, nShapes);
+            mlc.collimatorAngle = zeros(1, nShapes);
+            for k = 1:nShapes
+                for row = find(centers > max(jaws{k}(2, 1), boundaries{k}(1)) & centers < min(jaws{k}(2, 2), boundaries{k}(end)))
+                    leaf = find(boundaries{k} < centers(row), 1, 'last');
+                    left = max(positions{k}(leaf, 1), jaws{k}(1, 1));
+                    right = min(positions{k}(leaf, 2), jaws{k}(1, 2));
+                    if right > left
+                        mlc.leftLeafPos(row, k) = left;
+                        mlc.rightLeafPos(row, k) = right;
+                    end
+                end
+                angle = matRad_getFieldOrDefault(shapes(k), 'collimatorAngle', 0);
+                if ~isempty(angle)
+                    mlc.collimatorAngle(k) = angle;
+                end
+            end
+        end
+
         function dij = calcDose(this, ct, cst, stf)
             % Instance of MatRad_Config class
             matRad_cfg = MatRad_Config.instance();
@@ -512,18 +607,14 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
             else
             end
 
+            stf = this.expandFieldShapes(stf);
+
             %% Initialize dose grid and dij
 
             % load calcDoseInit as usual
             dij = this.initDoseCalc(ct, cst, stf);
 
             %% sending data to topas
-            if isfield(this.machine.meta, 'SCD')
-                for i = 1:size(stf, 2)
-                    stf(i).SCD = this.machine.meta.SCD;
-                end
-            end
-
             % Collect given weights
             if this.calcDoseDirect
                 %     w = zeros(sum([stf(:).totalNumOfBixels]),ctR.numOfCtScen);
@@ -532,11 +623,7 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                 for i = 1:length(stf)
                     for j = 1:stf(i).numOfRays
                         rayBix = stf(i).numOfBixelsPerRay(j);
-                        if isfield(stf(1).ray, 'shapes')
-                            w(counter:counter + rayBix - 1)  = [stf(i).ray.shapes.weight];
-                        else
-                            w(counter:counter + rayBix - 1, :) = stf(i).ray(j).weight;
-                        end
+                        w(counter:counter + rayBix - 1, :) = stf(i).ray(j).weight;
                         counter = counter + rayBix;
                     end
                 end
@@ -2034,7 +2121,7 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
                 % NozzleAxialDistance
                 if isPhoton
-                    fprintf(fileID, 'd:Ge/Nozzle/TransZ = -%f mm\n', stf(beamIx).SCD + 40); % Phasespace hardcorded in front of MLC at SSD 46 cm
+                    fprintf(fileID, 'd:Ge/Nozzle/TransZ = -%f mm\n', SAD - obj.photonPhaseSpaceDistance);
                 else
                     fprintf(fileID, 'd:Ge/Nozzle/TransZ = -%f mm\n', nozzleToAxisDistance);
                 end
@@ -2212,10 +2299,10 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                         fprintf(fileID, num2str([dataTOPAS.energySpread]));
                         fprintf(fileID, '\n');
 
-                        if isfield([stf.ray], 'collimation')
+                        if isfield([stf.ray], 'mlc')
                             % Use field width for now
-                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionSpreadX = %d mm\n', stf(1).ray.collimation.fieldWidth);
-                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionSpreadY = %d mm\n', stf(1).ray.collimation.fieldWidth);
+                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionSpreadX = %d mm\n', stf(beamIx).ray.mlc.fieldWidth);
+                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionSpreadY = %d mm\n', stf(beamIx).ray.mlc.fieldWidth);
                         else
                             % Set some default value
                             fprintf(fileID, 'd:So/PencilBeam/BeamPositionSpreadX = %d mm\n', 30);
@@ -2229,10 +2316,10 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                         fprintf(fileID, num2str([dataTOPAS.energySpread]));
                         fprintf(fileID, '\n');
 
-                        if  isfield([stf.ray], 'collimation')
+                        if isfield([stf.ray], 'mlc')
                             % Use field width for now
-                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionCutoffX = %d mm\n', stf(1).ray.collimation.fieldWidth / 2);
-                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionCutoffY = %d mm\n', stf(1).ray.collimation.fieldWidth / 2);
+                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionCutoffX = %d mm\n', stf(beamIx).ray.mlc.fieldWidth / 2);
+                            fprintf(fileID, 'd:So/PencilBeam/BeamPositionCutoffY = %d mm\n', stf(beamIx).ray.mlc.fieldWidth / 2);
                         else
                             % Set some default value
                             fprintf(fileID, 'd:So/PencilBeam/BeamPositionCutoffX = %d mm\n', 15);
@@ -2313,21 +2400,28 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                 fprintf(fileID, '%s\n', TOPAS_beamSetup);
 
                 % Write MLC if available
-                if isfield(stf(beamIx).ray, 'shapes')
-                    SCD = stf(beamIx).SCD;
+                if isfield(stf(beamIx).ray, 'mlc')
                     fname = fullfile(obj.topasFolder, obj.infilenames.beam_mlc);
                     TOPAS_mlcSetup = fileread(fname);
                     fprintf(fileID, '%s\n', TOPAS_mlcSetup);
-                    [numOfLeaves, leafTimes] = size([stf(beamIx).ray.shapes(:).leftLeafPos]); % there are #numOfLeaves leaves and #leafTimes times/shapes
-                    leftLeafPos = [stf(beamIx).ray.shapes(:).leftLeafPos] * SCD ./ SAD;
-                    rightLeafPos = [stf(beamIx).ray.shapes(:).rightLeafPos] * SCD ./ SAD;
+                    mlc = stf(beamIx).ray.mlc;
+                    [numOfLeaves, leafTimes] = size(mlc.leftLeafPos); % there are #numOfLeaves leaves and #leafTimes times/shapes
+                    % the positions in the isocenter plane apply to the center of the leaves
+                    leafThickness = 80;
+                    scaling = (obj.photonPhaseSpaceDistance + leafThickness / 2) / SAD;
+                    leftLeafPos = mlc.leftLeafPos * scaling;
+                    rightLeafPos = mlc.rightLeafPos * scaling;
                     % Set MLC parameters as in TOPAS example file https://topas.readthedocs.io/en/latest/parameters/geometry/specialized.html#multi-leaf-collimator
-                    fprintf(fileID, 'd:Sim/Ge/MultiLeafCollimatorA/TransZ   = %f cm\n', 4);
+                    fprintf(fileID, 'd:Sim/Ge/MultiLeafCollimatorA/TransZ   = %f mm\n', leafThickness / 2);
                     fprintf(fileID, 'd:Ge/MultiLeafCollimatorA/MaximumLeafOpen   = %f cm\n', 15);
-                    fprintf(fileID, 'd:Ge/MultiLeafCollimatorA/Thickness         = %f cm\n', 8);
+                    fprintf(fileID, 'd:Ge/MultiLeafCollimatorA/Thickness         = %f mm\n', leafThickness);
                     fprintf(fileID, 'd:Ge/MultiLeafCollimatorA/Length            = %f  cm\n', 15);
                     fprintf(fileID, 'dv:Ge/MultiLeafCollimatorA/Widths           = %i ', numOfLeaves + 2);
-                    fprintf(fileID, '%f ', [200,  stf(1).ray.collimation.leafWidth * ones(1, numOfLeaves) * SCD ./ SAD, 200]);
+                    % TOPAS centers the leaf bank, so the outer leaves compensate an asymmetric one
+                    leafBoundaries = mlc.leafBoundaries * scaling;
+                    bankEnd = 200 + max(abs(leafBoundaries));
+                    leafBoundaries = [-bankEnd, leafBoundaries, bankEnd];
+                    fprintf(fileID, '%f ', leafBoundaries(2:end) - leafBoundaries(1:end - 1));
                     fprintf(fileID, ' mm \n');
                     fprintf(fileID, 'dv:Ge/MultiLeafCollimatorA/XPlusLeavesOpen  = %i ', numOfLeaves + 2);
                     for i = 0:numOfLeaves + 1
@@ -2344,6 +2438,15 @@ classdef matRad_TopasMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
                     fprintf(fileID, 'd:Tf/TimelineStart = 0 ms\n');
                     fprintf(fileID, 'd:Tf/TimelineEnd = %f ms\n', leafTimes * 10);
                     fprintf(fileID, 'i:Tf/NumberOfSequentialTimes = %i \n', leafTimes);
+
+                    % the x and y axis of the nozzle are z and x in beam's eye view
+                    fprintf(fileID, 's:Tf/CollimatorAngle/Function = "Step"\n');
+                    fprintf(fileID, 'dv:Tf/CollimatorAngle/Times = %i ', leafTimes);
+                    fprintf(fileID, '%i ', [1:leafTimes] * 10);
+                    fprintf(fileID, ' ms\n');
+                    fprintf(fileID, 'dv:Tf/CollimatorAngle/Values = %i ', leafTimes);
+                    fprintf(fileID, '%f ', mlc.collimatorAngle - 90);
+                    fprintf(fileID, ' deg\n\n');
 
                     for i = 1:numOfLeaves
                         fprintf(fileID, 's:Tf/LeafXMinus%i/Function  = "Step"\n', i);

@@ -156,7 +156,7 @@ if ~isempty(obj.importFiles.rtplan)
             %% import steering file
             % pln output because bixelWidth is determined via the stf
             obj = matRad_importDicomSteeringParticles(obj);
-        elseif strcmp(obj.pln.radiationMode, 'photons') && isfield(obj.pln.propStf,'collimation')
+        elseif strcmp(obj.pln.radiationMode, 'photons') && ~isempty(obj.photonSegments)
             % return correct angles in pln 
             obj = matRad_importDicomSteeringPhotons(obj);
         else

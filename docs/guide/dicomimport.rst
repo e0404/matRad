@@ -73,5 +73,6 @@ The default values for biological planning are set to ``alphaX = 0.1`` and ``bet
 After importing and saving the imported files, you should check and adapt all objectives and constraints for your application.
 
 If you have imported a photon treatment plan, you can now adjust the base data to your own machine by adapting the :ref:`pln struct <pln>` machine field.
+The field segments of the plan are imported into the steering information with their MLC and jaw positions and the collimator angle, see :ref:`field_shapes`. Every pair of successive control points is a segment. For an arc, each segment becomes a beam at the gantry angle in its middle, with the start and stop angle in ``stf.arc.doseAngleBorders``. Leaves and jaws that move hold their positions at the start and the stop.
 
 Now you can use this patient data set just like the ones provided with matRad.

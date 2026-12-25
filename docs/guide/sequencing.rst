@@ -46,6 +46,8 @@ The top level entry point is :func:`matRad_sequencing`, which returns the result
 
 .. _dao_guide:
 
+The dose of the apertures can be calculated without bixels by passing the sequencing result to ``matRad_calcDoseForward``, see :ref:`field_dose`.
+
 Direct aperture optimization
 ----------------------------
 

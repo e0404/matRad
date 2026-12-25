@@ -408,3 +408,57 @@ for s = 1:size(settings, 1)
     end
     rmdir(folderName, 's'); % clean up
 end
+
+function test_topasRejectsUnsupportedFieldShapes
+load('photons_testData.mat');
+pln.bioModel = matRad_bioModel('photons', 'none');
+pln.propDoseCalc.engine = 'TOPAS';
+pln.propDoseCalc.externalCalculation = 'write';
+sequencing = matRad_sequencing(resultGUI, stf, pln);
+fieldStf = matRad_FieldShape.fromApertures(stf, sequencing);
+
+% a net map has no MLC to simulate
+netStf = fieldStf;
+netStf(1).ray = matRad_FieldShape.reduceToNetShape(netStf(1).ray, 1);
+assertExceptionThrown(@() matRad_calcDoseForward(ct, cst, netStf, pln), 'matRad:Error');
+
+% leaves along the other axis
+otherStf = fieldStf;
+otherStf(1).ray.shapes(1).devices{1}.orientation = 'Y';
+assertExceptionThrown(@() matRad_calcDoseForward(ct, cst, otherStf, pln), 'matRad:Error');
+
+function test_topasFieldShapes
+% the jaws close the leaves of the simulated MLC, and the geometry only
+% depends on the position of the phase space
+load('photons_testData.mat');
+pln.bioModel = matRad_bioModel('photons', 'none');
+mlc = struct('type', 'mlc', 'orientation', 'X', 'leafBoundaries', [-20 -10 0 20], 'leafPositions', [-30 10; -20 20; -10 30]);
+mlc.leafPositionsFinal = mlc.leafPositions + 10;
+jaws = {struct('type', 'jaws', 'orientation', 'Y', 'positions', [-10 5]), struct('type', 'jaws', 'orientation', 'X', 'positions', [-100 15])};
+fieldStf = matRad_FieldShape.toFieldBeam(stf(1), 6);
+static = rmfield(mlc, 'leafPositionsFinal');
+fieldStf.ray.shapes = [struct('weight', 2, 'collimatorAngle', 30, 'devices', {[{static}, jaws]}), ...
+                       struct('weight', 1, 'collimatorAngle', 40, 'devices', {{mlc}})];
+engine = DoseEngines.matRad_TopasMCEngine(pln);
+engine.externalCalculation = 'write';
+engine.calcDoseForward(ct, cst, fieldStf, 1);
+files = dir(fullfile(engine.workingDir, 'beamSetup*field1*.txt'));
+fileText = fileread(fullfile(engine.workingDir, files(1).name));
+rmdir(engine.workingDir, 's');
+
+nSteps = 1 + matRad_FieldShape.numOfMotionSamples;
+values = @(name) helper_topasValues(fileText, name);
+assertElementsAlmostEqual(values('d:Ge/Nozzle/TransZ'), -540);
+assertElementsAlmostEqual(values('d:Sim/Ge/MultiLeafCollimatorA/TransZ'), 40);
+assertElementsAlmostEqual(values('dv:Tf/CollimatorAngle/Values'), [nSteps, -60, -50 * ones(1, nSteps - 1)]);
+% leaves of 10, 10, 5 and 15 mm in the isocenter plane, half as wide in the MLC
+widths = values('dv:Ge/MultiLeafCollimatorA/Widths');
+assertElementsAlmostEqual(widths(3:6), [5 5 2.5 7.5]);
+left = cell2mat(arrayfun(@(i) values(sprintf('dv:Tf/LeafXMinus%i/Values', i)), (1:4)', 'UniformOutput', false));
+right = cell2mat(arrayfun(@(i) values(sprintf('dv:Tf/LeafXPlus%i/Values', i)), (1:4)', 'UniformOutput', false));
+assertElementsAlmostEqual([left(:, 2) right(:, 2)], [0 0; -10 7.5; -5 7.5; 0 0]);
+assertElementsAlmostEqual(mean(left(:, 3:end), 2), [-12.5; -7.5; -2.5; -2.5]);
+
+function values = helper_topasValues(fileText, name)
+tokens = regexp(fileText, [regexptranslate('escape', name) '\s*=([^\n]*)'], 'tokens', 'once');
+values = sscanf(tokens{1}, '%f')';

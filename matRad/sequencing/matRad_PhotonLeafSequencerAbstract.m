@@ -278,116 +278,35 @@ classdef  (Abstract) matRad_PhotonLeafSequencerAbstract < matRad_SequencerBase
         end
 
         function [pln, stf] = aperture2collimation(pln, stf, sequence, visBool)
-
+            % Converts the apertures of a sequenced plan to field shapes with
+            % an MLC for field-based dose calculation
+            %
+            % call:
+            %   [pln, stf] = aperture2collimation(pln, stf, sequence)
+            %   [pln, stf] = aperture2collimation(pln, stf, sequence, visBool)
+            %
+            % input:
+            %   pln:        matRad plan struct
+            %   stf:        steering information the plan was sequenced with
+            %   sequence:   resultGUI.sequencing with the field apertureInfo
+            %   visBool:    (optional) true plots the net shape of each beam.
+            %               Default: false
+            %
+            % output:
+            %   pln:        plan with propStf.bixelWidth = 'field'
+            %   stf:        steering information with one ray per beam that
+            %               holds the apertures as segments, see
+            %               matRad_FieldShape
             if nargin < 4
                 visBool = false;
             end
-
-            bixelWidth = sequence.apertureInfo.bixelWidth;
-            leafWidth = bixelWidth;
-            convResolution = 0.5; % [mm]
-
-            % The collimator limits are inferred here from the apertureInfo. This could
-            % be handled differently by explicitly storing collimator info in the base
-            % data?
-            symmetricMLClimits = vertcat(sequence.apertureInfo.beam.MLCWindow);
-            symmetricMLClimits = max(abs(symmetricMLClimits));
-            fieldWidth = 2 * max(symmetricMLClimits);
-
-            % modify basic pln variables
+            stf = matRad_FieldShape.fromApertures(stf, sequence);
             pln.propStf.bixelWidth = 'field';
-            pln.propStf.collimation.convResolution = 0.5; % [mm]
-            pln.propStf.collimation.fieldWidth = fieldWidth;
-            pln.propStf.collimation.leafWidth = leafWidth;
-
-            %
-            % [bixelFieldX,bixelFieldY] = ndgrid(-fieldWidth/2:bixelWidth:fieldWidth/2,-fieldWidth/2:leafWidth:fieldWidth/2);
-            % Field shapes have 2*fieldLimit pixels per dimension covering
-            % [-fieldLimit, fieldLimit)*convResolution, as the photon dose
-            % engine expects. Pixels are sampled at their centers.
-            fieldLimit = ceil(fieldWidth / (2 * convResolution));
-            pixelCenters = ((-fieldLimit:fieldLimit - 1) + 0.5) * convResolution;
-            [convFieldX, convFieldY] = meshgrid(pixelCenters);
-
-            % TODO: Not used in calcPhotonDose but imported from DICOM
-            % pln.propStf.collimation.Devices ...
-            % pln.propStf.collimation.numOfFields
-            % pln.propStf.collimation.beamMeterset
-
-            for iBeam = 1:numel(stf)
-                stfTmp = stf(iBeam);
-                beamSequencing = sequence.beam(iBeam);
-                beamAperture = sequence.apertureInfo.beam(iBeam);
-
-                stfTmp.bixelWidth = 'field';
-
-                nShapes = beamSequencing.numOfShapes;
-
-                stfTmp.numOfRays = 1; %
-                stfTmp.numOfBixelsPerRay = nShapes;
-                stfTmp.totalNumOfBixels = nShapes;
-
-                ray = struct();
-                rotMatTransposed = transpose(matRad_getRotationMatrix(stfTmp.gantryAngle, stfTmp.couchAngle));
-                ray.rayPos_bev = [0 0 0];
-                ray.targetPoint_bev = [0 stfTmp.SAD 0];
-                ray.rayPos = ray.rayPos_bev * rotMatTransposed;
-                ray.targetPoint = ray.targetPoint_bev * rotMatTransposed;
-                ray.weight = 1;
-                ray.energy = stfTmp.ray(1).energy;
-                ray.beamletCornersAtIso = stfTmp.ray(1).beamletCornersAtIso;
-                ray.rayCorners_SCD = stfTmp.ray(1).rayCorners_SCD;
-
-                % ray.shape = beamSequencing.sum;
-                shapeTotalF = zeros(size(convFieldX));
-
-                ray.shapes = struct();
-                for iShape = 1:nShapes
-                    currShape = beamAperture.shape(iShape);
-                    activeLeafPairPosY = beamAperture.leafPairPos;
-                    F = zeros(size(convFieldX));
-                    if visBool
-                        hF = figure;
-                        imagesc(F);
-                        title(sprintf('Beam %d, Shape %d', iBeam, iShape));
-                        hold on;
-                    end
-                    for iLeafPair = 1:numel(activeLeafPairPosY)
-                        posY = activeLeafPairPosY(iLeafPair);
-                        ixY = convFieldY >= posY - leafWidth / 2 & convFieldY < posY + leafWidth / 2;
-                        ixX = convFieldX >= currShape.leftLeafPos(iLeafPair) & convFieldX < currShape.rightLeafPos(iLeafPair);
-                        ix = ixX & ixY;
-                        F(ix) = 1;
-                        if visBool
-                            figure(hF);
-                            imagesc(F);
-                            drawnow;
-                            pause(0.1);
-                        end
-                    end
-
-                    if visBool
-                        pause(1);
-                        close(hF);
-                    end
-
-                    F = F * currShape.weight;
-                    shapeTotalF = shapeTotalF + F;
-
-                    ray.shapes(iShape).convFluence = F;
-                    ray.shapes(iShape).shapeMap = currShape.shapeMap;
-                    ray.shapes(iShape).weight = currShape.weight;
-                    ray.shapes(iShape).leftLeafPos = currShape.leftLeafPos;
-                    ray.shapes(iShape).rightLeafPos = currShape.rightLeafPos;
-                    ray.shapes(iShape).leafPairCenterPos = activeLeafPairPosY;
-                end
-
-                ray.shape = shapeTotalF;
-                ray.weight = ones(1, nShapes);
-                ray.collimation = pln.propStf.collimation;
-                stfTmp.ray = ray;
-
-                stf(iBeam) = stfTmp;
+            if isfield(pln.propStf, 'collimation')
+                pln.propStf = rmfield(pln.propStf, 'collimation');
+            end
+            if visBool
+                matRad_visPhotonFieldShapes(stf);
             end
         end
 

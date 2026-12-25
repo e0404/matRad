@@ -149,6 +149,10 @@ classdef matRad_PhotonOmpMCEngine < DoseEngines.matRad_MonteCarloEngineAbstract
 
             matRad_cfg =  MatRad_Config.instance();
 
+            if matRad_FieldShape.isFieldBased(stf)
+                matRad_cfg.dispError('Field shapes are not supported by the %s engine.', this.name);
+            end
+
             % run initDoseCalc as usual
             dij = this.initDoseCalc(ct, cst, stf);
             spectrumFileCleanup = onCleanup(@() this.deleteSourceSpectrumFile()); %#ok<NASGU>

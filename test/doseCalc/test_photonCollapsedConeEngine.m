@@ -174,6 +174,41 @@ doseDij = reshape(full(dij.physicalDose{1} * w), dij.doseGrid.dimensions);
 assertElementsAlmostEqual(resultGUI.physicalDose, doseDij, 'absolute', 1e-10 * max(doseDij(:)));
 assertElementsAlmostEqual(resultGUI.w, w);
 
+function test_fieldShapesMatchBixels
+[ct, cst, pln, stf] = helper_waterBox(20, 5, 20, 5);
+% the same voxels for the bixels and the field
+pln.propDoseCalc.geometricLateralCutOff = 200;
+pln.propDoseCalc.scatterCutOff = 200;
+rayPos = reshape([stf.ray.rayPos_bev], 3, [])';
+isInField = abs(rayPos(:, 1)) < 8 & abs(rayPos(:, 3)) < 6;
+bixels = matRad_calcDoseForward(ct, cst, stf, pln, double(isInField));
+bixels = bixels.physicalDose;
+
+% two segments with leaves of different widths that add up to the bixels
+xLim = [min(rayPos(isInField, 1)) max(rayPos(isInField, 1))] + [-2.5 2.5];
+zLim = [min(rayPos(isInField, 3)) max(rayPos(isInField, 3))] + [-2.5 2.5];
+mlc = @(positions) {struct('type', 'mlc', 'leafBoundaries', [zLim(1) zLim(1) + 5 zLim(2)], 'leafPositions', positions)};
+fieldStf = matRad_FieldShape.toFieldBeam(stf, stf.ray(1).energy);
+fieldStf.ray.shapes = struct('weight', {1, 1}, 'collimatorAngle', 0, 'devices', {mlc([xLim; 0 0]), mlc([0 0; xLim])});
+field = matRad_calcDoseForward(ct, cst, fieldStf, pln);
+assertElementsAlmostEqual(field.physicalDose, bixels, 'absolute', 1e-3 * max(bixels(:)));
+
+% a dose influence matrix has one column per beam
+dij = matRad_calcDoseInfluence(ct, cst, fieldStf, pln);
+assertEqual(size(dij.physicalDose{1}, 2), 1);
+assertElementsAlmostEqual(full(dij.physicalDose{1}), field.physicalDose(:), 'absolute', 1e-3 * max(bixels(:)));
+
+% a net map gets the penumbra of the bixel edges
+netStf = fieldStf;
+netStf.ray = matRad_FieldShape.reduceToNetShape(fieldStf.ray, 0.5);
+net = matRad_calcDoseForward(ct, cst, netStf, pln);
+assertElementsAlmostEqual(net.physicalDose, bixels, 'absolute', 1e-3 * max(bixels(:)));
+
+% the penumbra is not applied to a convolved map
+netStf.ray.shapeIsConvolved = true;
+sharp = matRad_calcDoseForward(ct, cst, netStf, pln);
+assertTrue(max(abs(sharp.physicalDose(:) - net.physicalDose(:))) > 1e-2 * max(bixels(:)));
+
 function test_mexMatchesMatlabEngine
 if exist('matRad_collapsedConeMex', 'file') ~= 3
     moxunit_throw_test_skipped_exception('matRad_collapsedConeMex not compiled');

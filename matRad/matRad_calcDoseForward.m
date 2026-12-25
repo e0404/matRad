@@ -4,6 +4,7 @@ function resultGUI = matRad_calcDoseForward(ct,cst,stf,pln,w)
     % call:
     %   resultGUI = matRad_calcDoseForward(ct,cst,stf,pln) %If weights stored in stf
     %   resultGUI = matRad_calcDoseForward(ct,cst,stf,pln,w)
+    %   resultGUI = matRad_calcDoseForward(ct,cst,stf,pln,sequence)
     %
     % input:
     %   ct:         ct cube
@@ -12,6 +13,9 @@ function resultGUI = matRad_calcDoseForward(ct,cst,stf,pln,w)
     %   pln:        matRad plan meta information struct
     %   w:          optional (if no weights available in stf): bixel weight
     %               vector
+    %   sequence:   resultGUI.sequencing or apertureInfo struct of a photon
+    %               plan that was sequenced with stf. The dose is calculated
+    %               from the shapes of the apertures instead of the bixels
     %
     % output:
     %   resultGUI:  matRad result struct
@@ -44,7 +48,9 @@ function resultGUI = matRad_calcDoseForward(ct,cst,stf,pln,w)
     
     engine = DoseEngines.matRad_DoseEngineBase.getEngineFromPln(pln);
     
-    if nargin < 5
+    if nargin == 5 && isstruct(w)
+        resultGUI = engine.calcDoseForward(ct, cst, matRad_FieldShape.fromApertures(stf, w));
+    elseif nargin < 5
         resultGUI = engine.calcDoseForward(ct,cst,stf);
     else
         resultGUI = engine.calcDoseForward(ct,cst,stf,w);

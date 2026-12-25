@@ -135,7 +135,11 @@ If you want to reproduce this, matRad contains a script ``matRad_photonDosimetry
 Approximations
 ##############
 
-For the photon dose calculation, we assume a uniform primary fluence. While this should not have any impact on the resulting dose distributions, as we allow for intensity-modulation, this reduces the computation time because we only have to perform one convolution and we can compute the individual contributions from different bixels with the same kernel matrices (kernel1Mx, kernel2Mx, kernel3Mx). An extension to inhomogeneous primary fluences is easily possible.
+The pencil beam engine convolves the kernels once with the fluence of a bixel and uses the resulting kernel matrices (kernel1Mx, kernel2Mx, kernel3Mx) for all bixels. By default, the dose of each bixel is then multiplied with the mean primary fluence of the machine over its area. The option ``pln.propDoseCalc.bixelPrimaryFluence`` selects how the primary fluence enters the bixels:
+
+* ``'weighted'`` (default): mean over each bixel, at almost no extra cost.
+* ``'uniform'``: ignored, the default of matRad 3.2 and earlier. The optimization compensates for it, but the sequenced apertures then deliver a different dose than planned.
+* ``'convolved'``: separate convolution for each bixel, including the change of the primary fluence within the bixel. This is much slower and corresponds to the deprecated option ``useCustomPrimaryPhotonFluence = true``.
 
 To model a virtual photon source with finite size, the primary fluence is convolved with a Gaussian filter. The size of this filter is determined by the measured penumbra at isocenter, which is related to the source size as depicted in the following images from `Martin Siggel <https://www.dlr.de/sc/desktopdefault.aspx/tabid-1192/1635_read-27193/sortby-lastname/>`_ (`Siggel M. Entwicklung einer schnellen Dosisberechnung auf Basis eines Pencil-Kernel Algorithmus für die Strahlentherapie mit Photonen. Diploma Thesis 2008, Universität Heidelberg <https://raw.githubusercontent.com/wiki/e0404/matRad/resources/DiplomaMartinSiggel.pdf>`_):
 
@@ -151,7 +155,24 @@ For the photon dose calculation, there are three main possibilities to speed up 
 
 1. It is possible to reduce the spatial resolution of the dose calculation in the patient CT by downsampling the CT data upon import. If you do this as a post-processing step, be aware you need to adjust the binary segmentations in the cst cell array accordingly.
 2. You can increase the variable ``pln.bixelWidth`` in the `matRad script <https://github.com/e0404/matRad/blob/master/matRad.m>`_ which effectively reduces the number of bixels which have to be computed approximately quadratically.
-3. You can reduce the radius around the central ray, around which dose is computed by adjusting the variable ``lateralCutOff`` in ``pln.propDoseCalc``. Currently this variable is already set to 50mm.
+3. You can reduce the radius around the central ray, around which dose is computed by adjusting the variable ``geometricLateralCutOff`` in ``pln.propDoseCalc``. Currently this variable is already set to 50mm.
+
+.. _svd_scatter_cutoff:
+
+Scatter of wide fields
+######################
+
+``pln.propDoseCalc.geometricLateralCutOff`` also limits how far the scatter of a bixel reaches. A dose influence matrix therefore misses scatter in fields that are wider than about twice this distance, and the missing part grows with depth. On the central axis in water, the dose of open fields of the Generic machine is too low by:
+
+====================  ==============  ===============
+field                 at 50 mm depth  at 200 mm depth
+====================  ==============  ===============
+10 x 10 cm\ :sup:`2`  below 1 %       about 1 %
+20 x 20 cm\ :sup:`2`  6 %             14 %
+30 x 30 cm\ :sup:`2`  9 %             20 %
+====================  ==============  ===============
+
+A field-based calculation (see :ref:`field_dose`) applies the cut-off outside of the field and includes the scatter within it, so it can be used to check the final dose of a wide field. A larger cut-off recovers the scatter in the dose influence matrix, but takes more time and memory: 100 mm is sufficient up to about 20 x 20 cm\ :sup:`2` and took about twice as long in a head and neck case, 150 mm took three times as long.
 
 Particles
 ^^^^^^^^^
@@ -211,6 +232,29 @@ For the particle dose calculation, there are three main possibilities to speed u
 1. It is possible to reduce the spatial resolution of the dose calculation in the patient CT by downsampling the CT data upon import. If you do this as a post-processing step, be aware you need to adjust the binary segmentations in the cst cell array accordingly.
 2. You can increase the variable ``pln.propStf.bixelWidth`` in the :scpt:`matRad script <matRad.m>` which effectively reduces the number of pencil beams which have to be computed approximately quadratically.
 3. You can reduce the radius around the central ray where dose is computed by adjusting the :attr:`DoseEngines.matRad_PencilBeamEngineAbstract.dosimetricLateralCutOff` property.
+
+.. _field_dose:
+
+Field-based photon dose calculation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The dose of a sequenced or imported photon plan can be calculated from the shapes of its fields instead of bixels. For a sequenced plan, pass the sequencing result instead of the weights:
+
+.. code-block:: matlab
+
+    resultGUI = matRad_sequencing(resultGUI, stf, pln);
+    resultField = matRad_calcDoseForward(ct, cst, stf, pln, resultGUI.sequencing);
+
+Photon plans imported from DICOM already contain field shapes (see :ref:`field_shapes`) and are calculated with ``matRad_calcDoseForward(ct, cst, stf, pln)``.
+
+Since the dose is linear in the fluence, the engines combine all segments of a beam to a single fluence map when they initialize the beam. The calculation time therefore does not depend on the number of segments. The penumbra and the primary fluence of the machine are applied as follows, unless a net map already contains them:
+
+* The SVD pencil beam engine applies the primary fluence of the machine and the penumbra of the kernel data (``penumbraFWHMatIso``), the same for all edges. Its bixel-based calculation cuts off the scatter of each bixel at ``geometricLateralCutOff`` (50 mm by default), so the field-based dose of wide fields is higher (see :ref:`svd_scatter_cutoff`).
+* The collapsed cone engine blurs the edges of each device separately: the focal spot of the virtual source model is projected through the planes of the MLC or the jaws in ``machine.meta.headGeometry``, and the edges of the MLC are additionally blurred by the shape of the leaves. A net map does not tell which device forms an edge, so it gets the penumbra of the bixel edges.
+* TOPAS simulates the MLC below the photon phase space, which lies ``pln.propDoseCalc.photonPhaseSpaceDistance`` (460 mm) from the source. It needs segments of a single MLC with leaves along x, of jaws, or of both. The jaws are above the phase space, so the simulated leaves close the area they cover. The simulated leaves are 80 mm thick with parallel sides, and their positions apply to their center, so fields are slightly smaller than defined in the isocenter plane.
+* The other photon engines do not support field shapes.
+
+For an arc, every beam is one control point interval and is calculated at its gantry angle, so the angular spacing of the control points limits the accuracy. The leaves move at constant speed between their positions at the start and the stop of the interval, and the fluence is the average over this motion. It is calculated analytically if a single device of a segment moves, otherwise and in TOPAS the motion is sampled at 10 positions.
 
 .. _brachy_dosecalc:
 

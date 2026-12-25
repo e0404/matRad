@@ -195,6 +195,30 @@ assertFalse(model.isBound);
 assertExceptionThrown(@() model.getSpectrum());
 assertExceptionThrown(@() model.getFluence(0, 0, 1000));
 
+function test_deviceEdges
+machine = helper_genericMachine();
+model = matRad_VirtualSourceModel.fromMachine(machine, 'tacke');
+SAD = machine.meta.SAD;
+mlc = matRad_BeamLimitingDevice.create(struct('type', 'mlc', 'orientation', 'X', 'leafBoundaries', [-5 5], 'leafPositions', [-5 5]));
+fwhm = model.getDeviceEdgeFWHM(machine, mlc, SAD);
+assertElementsAlmostEqual(fwhm, model.getBeamletEdgeFWHM(machine, SAD), 'absolute', 1e-10);
+
+% leaves along y swap the leaf ends and sides, a quarter turn the spot axes
+blur = matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine);
+spot = model.getEdgePenumbraFWHM(matRad_VirtualSourceModel.beamletCollimatorPlanes(machine), SAD) .* [1 1];
+mlc.orientation = 'Y';
+assertElementsAlmostEqual(model.getDeviceEdgeFWHM(machine, mlc, SAD), sqrt(spot.^2 + fliplr(blur).^2), 'absolute', 1e-10);
+assertElementsAlmostEqual(model.getDeviceEdgeFWHM(machine, mlc, SAD, 90), sqrt(fliplr(spot).^2 + fliplr(blur).^2), 'absolute', 1e-10);
+
+% jaws use their own distance and have no leaf blur
+jaws = matRad_BeamLimitingDevice.create(struct('type', 'jaws', 'orientation', 'Y', 'positions', [-5 5]));
+planes = machine.meta.headGeometry.jawsY;
+assertElementsAlmostEqual(matRad_VirtualSourceModel.deviceCollimatorPlanes(machine, jaws), planes);
+assertElementsAlmostEqual(model.getDeviceEdgeFWHM(machine, jaws, SAD), model.getEdgePenumbraFWHM(planes, SAD) .* [1 1], 'absolute', 1e-10);
+% without jaws along x, the planes of the beamlet collimator are used
+jaws.orientation = 'X';
+assertEqual(matRad_VirtualSourceModel.deviceCollimatorPlanes(machine, jaws), matRad_VirtualSourceModel.beamletCollimatorPlanes(machine));
+
 function test_invalidParameters
 tacke = @(parameters) matRad_VirtualSourceModelTacke(parameters);
 assertExceptionThrown(@() tacke(struct('focalSpotFWHM', -1)));

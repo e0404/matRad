@@ -41,6 +41,8 @@ classdef matRad_DicomImporter < handle
        stf = [];
        pln = [];
        resultGUI = [];
+
+       photonSegments = [] % field segments of a photon plan, see matRad_importFieldShapes
        
        ImportGrid;
        

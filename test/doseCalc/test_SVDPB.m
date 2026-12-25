@@ -125,13 +125,21 @@ function test_suite = test_SVDPB
 
     function test_fieldBasedDoseMatchesSequencedBixelDose
         % Field-based dose of the sequenced apertures must reproduce the
-        % bixel-based dose of the sequenced weights
+        % bixel-based dose of the sequenced weights, also with several
+        % segments per beam
         p = load('photons_testData.mat');
         pln = p.pln;
         pln.propDoseCalc.engine = 'SVDPB';
         pln.propSeq.sequencer = 'siochi';
-        resultGUI = matRad_sequencing(p.resultGUI, p.stf, pln);
+        pln.propSeq.numLevels = 5;
+        pln.propSeq.sequencingLevel = 5;
+        resultGUI = p.resultGUI;
+        modulation = 0.2 + mod((1:numel(resultGUI.w))' * 0.37, 1);
+        resultGUI.w = resultGUI.w(:) .* modulation;
+        resultGUI.wUnsequenced = resultGUI.w;
+        resultGUI = matRad_sequencing(resultGUI, p.stf, pln);
         sequencing = resultGUI.sequencing;
+        assertTrue(all([sequencing.beam.numOfShapes] > 1));
 
         resultBixel = matRad_calcDoseForward(p.ct, p.cst, p.stf, pln, sequencing.w);
         [plnField, stfField] = matRad_aperture2collimation(pln, p.stf, sequencing, sequencing.apertureInfo);
@@ -139,6 +147,42 @@ function test_suite = test_SVDPB
 
         doseBixel = resultBixel.physicalDose;
         assertElementsAlmostEqual(resultField.physicalDose, doseBixel, 'absolute', 5e-3 * max(doseBixel(:)));
+
+        % directly from the sequencing result
+        resultDirect = matRad_calcDoseForward(p.ct, p.cst, p.stf, pln, sequencing);
+        assertElementsAlmostEqual(resultDirect.physicalDose, resultField.physicalDose, 'relative', 1e-10);
+
+    function test_fieldShapeForms
+        % devices, net map and prepared maps of the same field
+        [ct, cst, pln, stf] = helper_centralRaySetup();
+        mlc = struct('type', 'mlc', 'leafBoundaries', [-6 -1 6], 'leafPositions', [-6 3; -4 6]);
+        stf = matRad_FieldShape.toFieldBeam(stf, 6);
+        stf.ray.shapes = struct('weight', 1, 'collimatorAngle', 0, 'devices', {{mlc}});
+        reference = matRad_calcDoseForward(ct, cst, stf, pln);
+        reference = reference.physicalDose;
+        assertTrue(max(reference(:)) > 0);
+
+        netStf = stf;
+        netStf.ray = matRad_FieldShape.reduceToNetShape(stf.ray, 0.5);
+        result = matRad_calcDoseForward(ct, cst, netStf, pln);
+        assertElementsAlmostEqual(result.physicalDose, reference, 'absolute', 1e-6 * max(reference(:)));
+
+        % penumbra and primary fluence already applied to the map
+        machine = matRad_loadMachine(pln);
+        coords = matRad_FieldShape.getPixelCenters(25, 0.5);
+        [x, z] = meshgrid(coords, coords);
+        primaryFluence = interp1(machine.data.primaryFluence(:, 1), machine.data.primaryFluence(:, 2), sqrt(x.^2 + z.^2), 'linear', 0);
+        map = matRad_FieldShape.getNetShape(stf.ray, coords) .* primaryFluence;
+        netStf.ray.shape = matRad_FieldShape.blurMap(map, 0.5, machine.data.penumbraFWHMatIso);
+        netStf.ray.shapeIsConvolved = true;
+        netStf.ray.shapeIncludesPrimaryFluence = true;
+        result = matRad_calcDoseForward(ct, cst, netStf, pln);
+        assertElementsAlmostEqual(result.physicalDose, reference, 'absolute', 2e-3 * max(reference(:)));
+
+        % without the flag the penumbra is applied twice
+        netStf.ray.shapeIsConvolved = false;
+        result = matRad_calcDoseForward(ct, cst, netStf, pln);
+        assertTrue(max(abs(result.physicalDose(:) - reference(:))) > 2e-2 * max(reference(:)));
 
     function [pln, stf] = helper_toFieldBased(pln, stf, shape)
         fieldWidth = 10;
@@ -184,7 +228,7 @@ function test_suite = test_SVDPB
         gantryAngles = [0 90 180 270];
         integralDose = zeros(size(gantryAngles));
         for i = 1:numel(gantryAngles)
-            dose = helper_offAxisBixelDose(gantryAngles(i),[30 0 0],true);
+            dose = helper_offAxisBixelDose(gantryAngles(i),[30 0 0],'convolved');
             integralDose(i) = sum(dose(:));
         end
         assertElementsAlmostEqual(integralDose,integralDose(1)*ones(size(gantryAngles)),'relative',1e-3);
@@ -195,8 +239,8 @@ function test_suite = test_SVDPB
         restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
 
         for rayPosX = [-30 30]
-            [doseCustom,x] = helper_offAxisBixelDose(0,[rayPosX 0 0],true);
-            doseUniform = helper_offAxisBixelDose(0,[rayPosX 0 0],false);
+            [doseCustom,x] = helper_offAxisBixelDose(0,[rayPosX 0 0],'convolved');
+            doseUniform = helper_offAxisBixelDose(0,[rayPosX 0 0],'uniform');
 
             centroidCustom = sum(x(:).*doseCustom(:))/sum(doseCustom(:));
             centroidUniform = sum(x(:).*doseUniform(:))/sum(doseUniform(:));
@@ -224,7 +268,7 @@ function test_suite = test_SVDPB
         matRad_cfg = MatRad_Config.instance();
         matRad_cfg.userfolders = userFolders;
 
-    function [dose,x] = helper_offAxisBixelDose(gantryAngle,rayPosBev,useCustomPrimaryFluence)
+    function [dose,x] = helper_offAxisBixelDose(gantryAngle,rayPosBev,bixelPrimaryFluence)
         % Dose of the single bixel at rayPosBev [mm] in a water cube whose
         % center is the isocenter, and the world x coordinate of each voxel
         ct = struct();
@@ -245,7 +289,7 @@ function test_suite = test_SVDPB
         pln.propStf.isoCenter = matRad_getIsoCenter(cst,ct,0);
         pln.propDoseCalc.engine = 'SVDPB';
         pln.propDoseCalc.enableDijSampling = false;
-        pln.propDoseCalc.useCustomPrimaryPhotonFluence = useCustomPrimaryFluence;
+        pln.propDoseCalc.bixelPrimaryFluence = bixelPrimaryFluence;
         pln.propDoseCalc.doseGrid.resolution = ct.resolution;
         pln.multScen = 'nomScen';
 
@@ -343,3 +387,29 @@ function test_suite = test_SVDPB
         testData.pln.propDoseCalc.engine = 'SVDPB';
         assertExceptionThrown(@() DoseEngines.matRad_PhotonPencilBeamSVDEngine.isAvailable(testData.pln));
         assertFalse(DoseEngines.matRad_PhotonPencilBeamSVDEngine.isAvailable(testData.pln,[]));
+
+    function test_bixelPrimaryFluence
+        % 'weighted' scales each bixel with the mean primary fluence, which
+        % keeps nearly the dose of the convolution of each bixel
+        restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
+        rayPos = [15 0 10];
+        uniform = helper_offAxisBixelDose(0, rayPos, 'uniform');
+        weighted = helper_offAxisBixelDose(0, rayPos, 'weighted');
+        convolved = helper_offAxisBixelDose(0, rayPos, 'convolved');
+        ratio = weighted(uniform > 0) ./ uniform(uniform > 0);
+        assertElementsAlmostEqual(ratio, ratio(1) * ones(size(ratio)), 'relative', 1e-6);
+        assertTrue(abs(ratio(1) - 1) > 1e-3);
+        assertElementsAlmostEqual(sum(weighted(:)), sum(convolved(:)), 'relative', 5e-3);
+
+    function test_deprecatedCustomPrimaryFluence
+        engine = DoseEngines.matRad_PhotonPencilBeamSVDEngine();
+        assertEqual(engine.bixelPrimaryFluence, 'weighted');
+        engine.useCustomPrimaryPhotonFluence = true;
+        assertEqual(engine.bixelPrimaryFluence, 'convolved');
+        engine.useCustomPrimaryPhotonFluence = false;
+        assertEqual(engine.bixelPrimaryFluence, 'uniform');
+        assertFalse(engine.useCustomPrimaryPhotonFluence);
+        assertExceptionThrown(@() helper_setPrimaryFluence(engine, 'other'), 'matRad:Error');
+
+    function helper_setPrimaryFluence(engine, value)
+        engine.bixelPrimaryFluence = value;

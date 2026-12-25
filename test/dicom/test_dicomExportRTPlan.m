@@ -151,14 +151,63 @@ assertEqual(numel(beamNames), numel(testData.stf));
 for i = 1:numel(beamNames)
     beamSeq = info.BeamSequence.(beamNames{i});
     numOfShapes = resultGUI.apertureInfo.beam(i).numOfShapes;
-    assertEqual(double(beamSeq.NumberOfControlPoints), numOfShapes + 1);
-    assertEqual(numel(fieldnames(beamSeq.ControlPointSequence)), numOfShapes + 1);
+    assertEqual(double(beamSeq.NumberOfControlPoints), 2 * numOfShapes);
+    assertEqual(numel(fieldnames(beamSeq.ControlPointSequence)), 2 * numOfShapes);
     assertElementsAlmostEqual(beamSeq.ControlPointSequence.Item_1.GantryAngle, testData.stf(i).gantryAngle);
     assertElementsAlmostEqual(beamSeq.FinalCumulativeMetersetWeight, ...
                               sum([resultGUI.apertureInfo.beam(i).shape.weight]), 'relative', 1e-5);
     assertElementsAlmostEqual(info.FractionGroupSequence.Item_1.ReferencedBeamSequence.(beamNames{i}).BeamMeterset, ...
                               beamSeq.FinalCumulativeMetersetWeight, 'relative', 1e-5);
 end
+
+function test_rtPlanPhotonsRoundTrip
+% the imported field shapes are the exported apertures
+helper_skipOnOctave();
+cleanup = helper_setAllowDicomRtPlanExport(true); %#ok<NASGU>
+testData = load('photons_testData.mat');
+resultGUI = matRad_sequencing(testData.resultGUI, testData.stf, testData.pln, testData.dij);
+h = matRad_DicomExporter(testData.ct, testData.cst, testData.pln, testData.stf, resultGUI);
+h.dicomDir = helper_temporaryFolder('dicomRTPlanPhotonsRoundTrip');
+h.matRad_exportDicom();
+
+importer = matRad_DicomImporter(h.dicomDir);
+importer.matRad_importDicom();
+assertEqual(importer.pln.propStf.bixelWidth, 'field');
+assertFalse(isfield(importer.pln.propStf, 'collimation'));
+expected = matRad_FieldShape.fromApertures(testData.stf, resultGUI);
+assertEqual(numel(importer.stf), numel(expected));
+coords = matRad_FieldShape.getPixelCenters(80, 0.5);
+for i = 1:numel(expected)
+    ix = find([importer.stf.gantryAngle] == expected(i).gantryAngle & [importer.stf.couchAngle] == expected(i).couchAngle);
+    assertEqual(numel(ix), 1);
+    assertElementsAlmostEqual(matRad_FieldShape.getNetShape(importer.stf(ix).ray, coords), ...
+                              matRad_FieldShape.getNetShape(expected(i).ray, coords), 'absolute', 1e-3);
+end
+
+% collimator angles, and isocenters of beams that are not sorted by angle
+segments = importer.photonSegments;
+[segments.collimatorAngle] = deal(30);
+[segments([segments.beamIndex] == 1).gantryAngle] = deal(90);
+[segments([segments.beamIndex] == 2).gantryAngle] = deal(45);
+importer.photonSegments = segments;
+importer.pln.propStf.isoCenter = [1 2 3; 4 5 6];
+importer.matRad_importDicomSteeringPhotons();
+assertEqual([importer.stf.gantryAngle], [45 90]);
+assertEqual(vertcat(importer.stf.isoCenter), [4 5 6; 1 2 3]);
+assertEqual(importer.pln.propStf.isoCenter, [4 5 6; 1 2 3]);
+assertEqual(unique([importer.stf(1).ray.shapes.collimatorAngle]), 30);
+assertFalse(isfield(importer.stf, 'arc'));
+
+% the control point intervals of an arc are one beam each, also if two arcs
+% share the gantry angle
+segments = segments([1 1 1]);
+[segments.gantryAngle] = deal(5, 359, 5);
+[segments.gantryAngleBorders] = deal([2 8], [356 362], [8 2]);
+importer.photonSegments = segments;
+importer.matRad_importDicomSteeringPhotons();
+assertEqual([importer.stf.gantryAngle], [5 5 359]);
+borders = arrayfun(@(s) s.arc.doseAngleBorders, importer.stf, 'UniformOutput', false);
+assertEqual(vertcat(borders{:}), [2 8; 8 2; 356 362]);
 
 function test_rtPlanExportPhotonsAsymmetricFieldMLC
 % Leaf pairs must be placed at their position along IEC Y (= z in beam's
@@ -200,7 +249,10 @@ bixelWidth = stf(1).bixelWidth;
 apertures = resultGUI.apertureInfo.beam(1);
 ctrlNames = fieldnames(beamSeq.ControlPointSequence);
 for iShape = 1:apertures.numOfShapes
-    positions = double(beamSeq.ControlPointSequence.(ctrlNames{iShape}).BeamLimitingDevicePositionSequence.Item_1.LeafJawPositions(:));
+    positions = double(beamSeq.ControlPointSequence.(ctrlNames{2 * iShape - 1}).BeamLimitingDevicePositionSequence.Item_1.LeafJawPositions(:));
+    % the leaves do not move while the shape is delivered
+    finalPositions = double(beamSeq.ControlPointSequence.(ctrlNames{2 * iShape}).BeamLimitingDevicePositionSequence.Item_1.LeafJawPositions(:));
+    assertEqual(positions, finalPositions);
     leftLeafPos = positions(1:numOfPairs);
     rightLeafPos = positions(numOfPairs + 1:end);
 
