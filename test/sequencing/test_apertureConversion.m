@@ -20,7 +20,7 @@ resultGUI = matRad_sequencing(p.resultGUI, p.stf, pln);
 stf = p.stf;
 sequencing = resultGUI.sequencing;
 
-function test_aperture2collimation_setsFieldShapes
+function test_aperture2collimationSetsFieldShapes
 [pln, stf, sequencing] = helper_getSequencedData();
 
 [plnOut, stfOut] = matRad_aperture2collimation(pln, stf, sequencing, sequencing.apertureInfo);

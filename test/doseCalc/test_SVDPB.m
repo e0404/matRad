@@ -228,7 +228,7 @@ function test_suite = test_SVDPB
         gantryAngles = [0 90 180 270];
         integralDose = zeros(size(gantryAngles));
         for i = 1:numel(gantryAngles)
-            dose = helper_offAxisBixelDose(gantryAngles(i),[30 0 0],'convolved');
+            dose = helper_offAxisBixelDose(gantryAngles(i), [30 0 0], 'convolved');
             integralDose(i) = sum(dose(:));
         end
         assertElementsAlmostEqual(integralDose,integralDose(1)*ones(size(gantryAngles)),'relative',1e-3);
@@ -239,8 +239,8 @@ function test_suite = test_SVDPB
         restoreUserFolders = helper_addRampFluenceMachine(); %#ok<NASGU>
 
         for rayPosX = [-30 30]
-            [doseCustom,x] = helper_offAxisBixelDose(0,[rayPosX 0 0],'convolved');
-            doseUniform = helper_offAxisBixelDose(0,[rayPosX 0 0],'uniform');
+            [doseCustom, x] = helper_offAxisBixelDose(0, [rayPosX 0 0], 'convolved');
+            doseUniform = helper_offAxisBixelDose(0, [rayPosX 0 0], 'uniform');
 
             centroidCustom = sum(x(:).*doseCustom(:))/sum(doseCustom(:));
             centroidUniform = sum(x(:).*doseUniform(:))/sum(doseUniform(:));
@@ -268,7 +268,7 @@ function test_suite = test_SVDPB
         matRad_cfg = MatRad_Config.instance();
         matRad_cfg.userfolders = userFolders;
 
-    function [dose,x] = helper_offAxisBixelDose(gantryAngle,rayPosBev,bixelPrimaryFluence)
+    function [dose, x] = helper_offAxisBixelDose(gantryAngle, rayPosBev, bixelPrimaryFluence)
         % Dose of the single bixel at rayPosBev [mm] in a water cube whose
         % center is the isocenter, and the world x coordinate of each voxel
         ct = struct();
