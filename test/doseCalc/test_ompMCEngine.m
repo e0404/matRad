@@ -52,6 +52,13 @@ end
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
 assertTrue(DoseEngines.matRad_PhotonOmpMCEngine.isAvailable(pln));
 
+function test_ompMCRejectsFieldShapes
+[ct, cst, stf, pln] = helper_setupTwoBeamPlan(0);
+stf = matRad_FieldShape.toFieldBeam(stf, 6);
+stf.ray.shape = ones(20);
+stf.ray.shapeResolution = 1;
+assertExceptionThrown(@() matRad_calcDoseForward(ct, cst, stf, pln), 'matRad:Error');
+
 function test_ompMCForwardMultipleBixelsPerBeam
 [ct, cst, stf, pln] = helper_setupTwoBeamPlan([0 90]);
 

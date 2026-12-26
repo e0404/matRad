@@ -19,7 +19,7 @@ pln.propStf.addMargin = 0;
 pln.propStf.isoCenter = matRad_getIsoCenter(cst,ct) - [0 1 0];
 pln.propDoseCalc.doseGrid.resolution = ct.resolution;
 pln.propDoseCalc.intConvResolution = 0.5;
-pln.propDoseCalc.useCustomPrimaryPhotonFluence = false;
+pln.propDoseCalc.bixelPrimaryFluence = 'uniform';
 stf = matRad_generateStf(ct,cst,pln);
 
 %% Compute Dose for open field

@@ -230,6 +230,43 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
             fwhm = sqrt(this.getEdgePenumbraFWHM(planes, distance).^2 + blur.^2);
         end
 
+        function fwhm = getDeviceEdgeFWHM(this, machine, device, distance, collimatorAngle)
+            % Penumbra FWHM [mm] of the edges of a beam limiting device in
+            % the plane at distance [mm] from the source, along the axes
+            % [x y] of the device
+            %
+            % call:
+            %   fwhm = this.getDeviceEdgeFWHM(machine, device, distance)
+            %   fwhm = this.getDeviceEdgeFWHM(machine, device, distance, collimatorAngle)
+            %
+            % input:
+            %   machine:            matRad machine struct
+            %   device:             matRad_BeamLimitingDevice object
+            %   distance:           distance [mm] of the plane
+            %   collimatorAngle:    (optional) collimator angle [deg].
+            %                       Default: 0
+            %
+            % The focal spot is projected through the planes of the device in
+            % the machine (deviceCollimatorPlanes). The edges of an MLC are
+            % also blurred by the shape of the leaves (beamletEdgeBlurFWHM),
+            % its leaf ends along the travel of the leaves. An MLC along x at
+            % collimator angle 0 gives getBeamletEdgeFWHM.
+            if nargin < 5
+                collimatorAngle = 0;
+            end
+            spot = this.getEdgePenumbraFWHM(matRad_VirtualSourceModel.deviceCollimatorPlanes(machine, device), distance);
+            axesSq = [cosd(collimatorAngle) sind(collimatorAngle)].^2;
+            fwhmSq = [sum(spot.^2 .* axesSq) sum(spot.^2 .* fliplr(axesSq))];
+            if isa(device, 'matRad_BeamLimitingDeviceMLC')
+                blur = matRad_VirtualSourceModel.beamletEdgeBlurFWHM(machine) * distance / machine.meta.SAD;
+                if strcmp(device.orientation, 'Y')
+                    blur = fliplr(blur);
+                end
+                fwhmSq = fwhmSq + blur.^2;
+            end
+            fwhm = sqrt(fwhmSq);
+        end
+
         function factor = getTermaSofteningFactor(this, offAxisAngles, depths)
             % TERMA in water per photon of the spectrum at the off-axis
             % angles relative to that of the central axis spectrum
@@ -582,6 +619,27 @@ classdef (Abstract) matRad_VirtualSourceModel < handle
                 matRad_cfg.dispError('The machine needs machine.meta.SCD or machine.meta.headGeometry.mlc for the collimator of the beamlets.');
             end
             planes = matRad_VirtualSourceModel.checkCollimatorPlanes(planes);
+        end
+
+        function planes = deviceCollimatorPlanes(machine, device)
+            % Distances [top bottom] [mm] from the source of a beam limiting
+            % device in the machine
+            %
+            % call:
+            %   planes = matRad_VirtualSourceModel.deviceCollimatorPlanes(machine, device)
+            %
+            % Jaws use machine.meta.headGeometry.jawsX or jawsY. If the
+            % machine has no jaws along this axis, the edges are treated as
+            % the ones of the beamlet collimator.
+            planes = [];
+            if isa(device, 'matRad_BeamLimitingDeviceJaws') && isfield(machine.meta, 'headGeometry') && isstruct(machine.meta.headGeometry)
+                planes = matRad_getFieldOrDefault(machine.meta.headGeometry, ['jaws' device.orientation], []);
+            end
+            if isempty(planes)
+                planes = matRad_VirtualSourceModel.beamletCollimatorPlanes(machine);
+            else
+                planes = matRad_VirtualSourceModel.checkCollimatorPlanes(planes);
+            end
         end
 
         function blur = beamletEdgeBlurFWHM(machine)

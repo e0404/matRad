@@ -20,16 +20,14 @@ resultGUI = matRad_sequencing(p.resultGUI, p.stf, pln);
 stf = p.stf;
 sequencing = resultGUI.sequencing;
 
-function test_aperture2collimation_setsCollimation
+function test_aperture2collimationSetsFieldShapes
 [pln, stf, sequencing] = helper_getSequencedData();
 
 [plnOut, stfOut] = matRad_aperture2collimation(pln, stf, sequencing, sequencing.apertureInfo);
 
-% pln is switched to field-based collimation
+% pln is switched to field shapes without the deprecated collimation struct
 assertEqual(plnOut.propStf.bixelWidth, 'field');
-assertTrue(isfield(plnOut.propStf, 'collimation'));
-assertTrue(isscalar(plnOut.propStf.collimation.fieldWidth));
-assertTrue(isscalar(plnOut.propStf.collimation.leafWidth));
+assertFalse(isfield(plnOut.propStf, 'collimation'));
 
 % stf now carries shapes instead of beamlets, one field ray per beam
 assertEqual(numel(stfOut), numel(stf));
@@ -37,9 +35,18 @@ for i = 1:numel(stfOut)
     assertEqual(stfOut(i).numOfRays, 1);
     assertTrue(isfield(stfOut(i).ray, 'shapes'));
     assertEqual(numel(stfOut(i).ray.shapes), sequencing.beam(i).numOfShapes);
-    % the shape grid is the one the photon dose engine expects
-    nPixels = 2 * ceil(plnOut.propStf.collimation.fieldWidth / (2 * plnOut.propStf.collimation.convResolution));
-    assertEqual(size(stfOut(i).ray.shape), [nPixels nPixels]);
+    assertFalse(isfield(stfOut(i).ray, 'shape'));
+    assertEqual([stfOut(i).ray.shapes.weight], [sequencing.apertureInfo.beam(i).shape.weight]);
+    % the net map holds the sequenced fluence at the bixel positions
+    apertures = sequencing.apertureInfo.beam(i);
+    coords = matRad_FieldShape.getPixelCenters(matRad_FieldShape.getHalfExtent(stfOut(i).ray), 0.5);
+    map = matRad_FieldShape.getNetShape(stfOut(i).ray, coords);
+    area = 0;
+    for k = 1:numel(apertures.shape)
+        leafOpenings = max(apertures.shape(k).rightLeafPos - apertures.shape(k).leftLeafPos, 0);
+        area = area + apertures.shape(k).weight * sum(leafOpenings(isfinite(leafOpenings))) * sequencing.apertureInfo.bixelWidth;
+    end
+    assertElementsAlmostEqual(sum(map(:)) * 0.5^2, area, 'relative', 1e-6);
     assertTrue(isfield(stfOut(i).ray, 'rayPos') && isfield(stfOut(i).ray, 'targetPoint'));
 end
 

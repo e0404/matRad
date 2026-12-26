@@ -127,7 +127,7 @@ dij.totalNumOfRays     = sum(dij.numOfRaysPerBeam);
 
 % arc (VMAT) steering: carry the FMO beam bookkeeping into the dij so that
 % downstream fluence optimization knows which beams take part in FMO
-if isfield(stf, 'arc')
+if isfield(stf, 'arc') && all(arrayfun(@(s) isfield(s.arc, 'isFMOBeam'), stf))
     dij.isFMOBeam = arrayfun(@(s) s.arc.isFMOBeam, stf(:)');
 end
 

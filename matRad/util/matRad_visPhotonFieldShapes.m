@@ -1,14 +1,13 @@
-function matRad_visPhotonFieldShapes(pln)
-% matRad function to visualize imported field shapes from a dicom RTPLAN
-% data. Note that this only works with pln structures that were generated
-% with matRad's dicom import tool and feature the appropriate field shape
-% information
-% 
+function matRad_visPhotonFieldShapes(stf)
+% matRad function to visualize the net field shape of each beam of a plan
+% with field shapes, e.g. from a DICOM import or a sequenced plan
+%
 % call:
-%   matRad_visPhotonFieldShapes(pln)
+%   matRad_visPhotonFieldShapes(stf)
 %
 % input:
-%   pln: matRad plan struct
+%   stf: matRad steering information with field shapes, see
+%        matRad_FieldShape
 %
 % output:
 %   -
@@ -19,43 +18,46 @@ function matRad_visPhotonFieldShapes(pln)
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
 % Copyright 2020-2026 the matRad development team.
-% 
-% This file is part of the matRad project. It is subject to the license 
-% terms in the LICENSE file found in the top-level directory of this 
-% distribution and at https://github.com/e0404/matRad/LICENSE.md. No part 
-% of the matRad project, including this file, may be copied, modified, 
-% propagated, or distributed except according to the terms contained in the 
+%
+% This file is part of the matRad project. It is subject to the license
+% terms in the LICENSE file found in the top-level directory of this
+% distribution and at https://github.com/e0404/matRad/LICENSE.md. No part
+% of the matRad project, including this file, may be copied, modified,
+% propagated, or distributed except according to the terms contained in the
 % LICENSE file.
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-if ~isfield(pln, 'propStf') || ~isfield(pln.propStf, 'collimation')
-    error(['This function only works with field shapes stemming from a DICOM ' ...
-           'photon plan import. For matRad''s native aperture info struct you ' ...
-           'may want to check out https://github.com/e0404/matRad/blob/master/matRad_visApertureInfo.m '...
-           'as shown in https://github.com/e0404/matRad/blob/master/examples/matRad_example3_photonsDAO.m']);
+matRad_cfg = MatRad_Config.instance();
+
+if isstruct(stf) && isfield(stf, 'propStf') && isfield(stf.propStf, 'collimation')
+    % plan imported with matRad 3.2 or earlier, one entry per control point
+    matRad_cfg.dispDeprecationWarning('Field shapes in pln.propStf.collimation are deprecated, pass the stf to matRad_visPhotonFieldShapes.');
+    collimation = stf.propStf.collimation;
+    stf = arrayfun(@(field) struct('gantryAngle', field.GantryAngle, 'couchAngle', field.CouchAngle, 'bixelWidth', 'field', ...
+                                   'ray', struct('shape', field.Shape, 'shapeResolution', collimation.convResolution)), collimation.Fields);
+end
+if ~isstruct(stf) || ~matRad_FieldShape.isFieldBased(stf)
+    matRad_cfg.dispError('The stf contains no field shapes. For apertureInfo structs, use matRad_visApertureInfo.');
 end
 
-coords = [-pln.propStf.collimation.fieldWidth/2 ...
-         :pln.propStf.collimation.convResolution ...
-         :pln.propStf.collimation.fieldWidth/2-pln.propStf.collimation.convResolution];
+resolution = 0.5; % [mm]
+hFig = figure;
+hAx = axes(hFig);
 
-fieldShapeFigureHandle = figure; 
-fieldShapeAxisHandle = axes(fieldShapeFigureHandle);
+for i = 1:numel(stf)
+    ray = stf(i).ray(1);
+    coords = matRad_FieldShape.getPixelCenters(matRad_FieldShape.getHalfExtent(ray), resolution);
 
-for i = 1: pln.propStf.collimation.numOfFields
+    cla(hAx);
+    imagesc(hAx, coords, coords, matRad_FieldShape.getNetShape(ray, coords));
+    axis(hAx, 'xy', 'equal', 'tight');
+    xlabel(hAx, 'x [mm]');
+    ylabel(hAx, 'z [mm]');
+    title(hAx, sprintf('Beam %d: gantry = %g deg, couch = %g deg', i, stf(i).gantryAngle, stf(i).couchAngle));
 
-    cla(fieldShapeAxisHandle)
-    
-    imagesc(fieldShapeAxisHandle, coords, coords, pln.propStf.collimation.Fields(i).Shape)
-    
-    xlabel(fieldShapeAxisHandle, '[mm]')
-    ylabel(fieldShapeAxisHandle, '[mm]')
+    drawnow;
+    pause(.1);
+end
 
-    title(fieldShapeAxisHandle, ['field shape i: ' num2str(i) ' @ gantry = ' num2str(pln.propStf.collimation.Fields(i).GantryAngle) '� and couch = ' num2str(pln.propStf.collimation.Fields(i).CouchAngle) '�'])
-    axis(fieldShapeAxisHandle, 'equal', 'tight')
-    
-    drawnow
-    pause(.1)
-    
 end

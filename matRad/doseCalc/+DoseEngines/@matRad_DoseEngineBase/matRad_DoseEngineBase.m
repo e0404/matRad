@@ -73,6 +73,7 @@ classdef (Abstract) matRad_DoseEngineBase < handle
     
     % Fully protected properties
     properties (Access = protected)
+        deprecatedCollimation = [] % pln.propStf.collimation, only used to convert field shapes of older versions
         lastProgressUpdate;
         calcDoseDirect = false; % switch for direct cube / dij calculation
         directWeights  = [];
@@ -123,6 +124,11 @@ classdef (Abstract) matRad_DoseEngineBase < handle
             %Check radiation mode
             if ~isfield(pln,'radiationMode') || ~any(strcmp(pln.radiationMode,this.possibleRadiationModes))
                 matRad_cfg.dispError('Invalid radiation mode for engine ''%s''!',this.name);
+            end
+
+            % Deprecated format of field shapes, needed to convert them
+            if isfield(pln, 'propStf') && isfield(pln.propStf, 'collimation')
+                this.deprecatedCollimation = pln.propStf.collimation;
             end
 
             %Set Scenario Model
@@ -186,15 +192,25 @@ classdef (Abstract) matRad_DoseEngineBase < handle
         
         function resultGUI = calcDoseForward(this,ct,cst,stf,w)
             matRad_cfg = MatRad_Config.instance();
-            if nargin < 5 && ~isfield([stf.ray],'weight')
+            if nargin < 5 && ~all(arrayfun(@(s) isfield(s.ray, 'weight'), stf))
                 matRad_cfg.dispError('No weight vector available. Please provide w or add info to stf')
             end
 
-            % copy bixel weight vector into stf struct
-            if nargin == 5
-                if sum([stf.totalNumOfBixels]) ~= numel(w) && ~isfield([stf.ray],'shapes')
+            stf = matRad_FieldShape.upgradeStf(stf, this.deprecatedCollimation);
+
+            % field shapes contain the weights of their segments
+            useGivenWeights = nargin == 5;
+            if useGivenWeights && sum([stf.totalNumOfBixels]) ~= numel(w)
+                if ~matRad_FieldShape.isFieldBased(stf)
                     matRad_cfg.dispError('weighting does not match steering information');
                 end
+                matRad_cfg.dispWarning('Ignoring the %d given weights, the plan has %d field shapes that contain their weights.', ...
+                                       numel(w), sum([stf.totalNumOfBixels]));
+                useGivenWeights = false;
+            end
+
+            % copy bixel weight vector into stf struct
+            if useGivenWeights
                 counter = 0;
                 for i = 1:size(stf,2)
                     for j = 1:stf(i).numOfRays
@@ -281,6 +297,7 @@ classdef (Abstract) matRad_DoseEngineBase < handle
 
         function dij = calcDoseInfluence(this,ct,cst,stf)
             this.calcDoseDirect = false;
+            stf = matRad_FieldShape.upgradeStf(stf, this.deprecatedCollimation);
             ct = this.preprocessCT(ct,cst,stf);
             dij = this.calcDose(ct,cst,stf);
             dij = this.finalizeDose(dij);

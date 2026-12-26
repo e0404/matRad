@@ -131,7 +131,7 @@ end
 if strcmp(radiationMode, 'photons')
            
     fractionSequence         = planInfo.FractionGroupSequence.Item_1;
-    obj.pln.propStf.collimation  = matRad_importFieldShapes(BeamSequence,fractionSequence);
+    obj.photonSegments       = matRad_importFieldShapes(BeamSequence, fractionSequence);
     
 end
 
@@ -174,7 +174,7 @@ obj.pln.propOpt.runDAO          = false; % 1/true: run DAO, 0/false: don't / wil
 
 % if we imported field shapes then let's trigger field based dose calc by
 % setting the bixelWidth to 'field'
-if isfield(obj.pln.propStf,'collimation')
+if ~isempty(obj.photonSegments)
     obj.pln.propStf.bixelWidth  = 'field'; 
 end
 

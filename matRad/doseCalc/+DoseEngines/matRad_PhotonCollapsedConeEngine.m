@@ -57,6 +57,12 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
     %   model reproduces the primary fluence and penumbra of the pencil beam
     %   data, without off-axis softening.
     %
+    %   Beams with field shapes instead of bixels (matRad_FieldShape) are
+    %   calculated with a single net fluence map per beam. Segments with
+    %   devices get the penumbra of each device
+    %   (matRad_VirtualSourceModel.getDeviceEdgeFWHM), a net map gets the one
+    %   of the bixel edges unless it is already convolved.
+    %
     %   The polyenergetic kernel is built from the kernel database and the
     %   reference spectrum of the source model (TERMA weighted; the average over
     %   the reference field, see matRad_FluenceSpectrum.getReferenceSpectrum)
@@ -117,6 +123,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         fluenceProfileSpacing = 1 % spacing [mm] of the fluence profile in the isocenter plane
         softeningRadiusSpacing = 5 % spacing [mm] of the radii in the isocenter plane of the off-axis softening table
         softeningDepths = 0:10:600 % radiological depths [mm] of the off-axis softening table, held constant beyond
+        fieldMapResolution = 0.25 % pixel size [mm] of the fluence map of field shapes
     end
 
     properties (SetAccess = protected, GetAccess = public)
@@ -126,6 +133,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         normalizationFactor % absolute dose normalization factor
         activeSourceModel % virtual source model object (matRad_VirtualSourceModel) of the dose calculation
         penumbraFWHM % geometric penumbra FWHM [mm] of the bixel edges at the isocenter, [x z] in beam's eye view
+        isFieldBasedDoseCalc = false % true if the beams have field shapes instead of bixels
         fluenceProfile % relative primary photon fluence [r, value] in the isocenter plane, r [mm]
         termaSoftening % off-axis softening: struct with radius [mm] in the isocenter plane, depth [mm] and factor, empty: none
         mexAvailable = false % true if the compiled transport is used
@@ -175,15 +183,20 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             % availability and the absolute dose normalization
             matRad_cfg = MatRad_Config.instance();
 
-            if any(arrayfun(@(s) ischar(s.bixelWidth), stf))
-                matRad_cfg.dispError('Field based dose calculation is not supported by the %s engine.', this.name);
-            end
-            bixelWidth = unique([stf.bixelWidth]);
-            if numel(bixelWidth) > 1
-                matRad_cfg.dispError('Different bixel widths per beam are not supported!');
+            this.isFieldBasedDoseCalc = matRad_FieldShape.isFieldBased(stf);
+            if ~this.isFieldBasedDoseCalc
+                fieldWidth = unique([stf.bixelWidth]);
+                if numel(fieldWidth) > 1
+                    matRad_cfg.dispError('Different bixel widths per beam are not supported!');
+                end
             end
 
             dij = initDoseCalc@DoseEngines.matRad_PencilBeamEngineAbstract(this, ct, cst, stf);
+            dij.primaryFluence = 'convolved';
+
+            if this.isFieldBasedDoseCalc
+                fieldWidth = matRad_FieldShape.validateStf(stf, this.machine);
+            end
 
             this.initSourceModel();
 
@@ -193,7 +206,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
                 matRad_cfg.dispWarning('Scatter cut-off of %g mm is small and truncates the scatter dose.', this.scatterCutOff);
             end
 
-            this.effectiveLateralCutOff = max(this.geometricLateralCutOff, this.scatterCutOff) + bixelWidth / sqrt(2);
+            this.effectiveLateralCutOff = max(this.geometricLateralCutOff, this.scatterCutOff) + fieldWidth / sqrt(2);
 
             this.initKernel(dij.doseGrid);
             [this.localDirections, this.directionWeights] = this.getConeDirections(this.kernel, this.kernelSettings.numAzimuthalAngles);
@@ -332,10 +345,43 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             end
         end
 
+        function currBeam = initBeam(this, dij, ct, cst, stf, i)
+            % Initializes the beam geometry and combines the field shape of
+            % each ray (usually one) to a single convolved fluence map
+            currBeam = initBeam@DoseEngines.matRad_PencilBeamEngineAbstract(this, dij, ct, cst, stf, i);
+            if this.isFieldBasedDoseCalc
+                currBeam.fieldMaps = arrayfun(@(ray) this.getFieldMap(ray), currBeam.ray);
+            end
+        end
+
+        function fieldMap = getFieldMap(this, ray)
+            % Net fluence map of the field shape of a ray with the penumbra
+            % of the machine, unless the shape is already convolved: struct
+            % with coords (pixel centers [mm] along x and z in the isocenter
+            % plane), map and includesPrimaryFluence
+            SAD = this.machine.meta.SAD;
+            deviceFWHM = @(device, angle) this.activeSourceModel.getDeviceEdgeFWHM(this.machine, device, SAD, angle);
+            % margin for the tails of the penumbra
+            margin = 2 * max(this.penumbraFWHM);
+            if matRad_FieldShape.hasDevices(ray)
+                jaws = {'X', 'Y'};
+                for a = 1:2
+                    device = matRad_BeamLimitingDeviceJaws(struct('orientation', jaws{a}, 'positions', [0 0]));
+                    margin = max(margin, 2 * max(deviceFWHM(device, 0)));
+                end
+            end
+            fieldMap.coords = matRad_FieldShape.getPixelCenters(matRad_FieldShape.getHalfExtent(ray) + margin, this.fieldMapResolution);
+            [fieldMap.map, ~, fieldMap.includesPrimaryFluence] = ...
+                matRad_FieldShape.getNetShape(ray, fieldMap.coords, this.penumbraFWHM, deviceFWHM);
+        end
+
         function ray = initRay(this, currBeam, j)
             % Initializes the ray geometry and the tilted cone directions in
             % dose grid array axes
             ray = initRay@DoseEngines.matRad_PencilBeamEngineAbstract(this, currBeam, j);
+            if this.isFieldBasedDoseCalc
+                ray.fieldMap = currBeam.fieldMaps(j);
+            end
 
             rotT = double(currBeam.rotMat_system_T);
             if strcmp(this.kernelSettings.tilt, 'beam')
@@ -373,7 +419,7 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
 
             dose = this.calcBixelDose(currRay);
 
-            if this.enableDijSampling && ~this.calcDoseDirect
+            if this.enableDijSampling && ~this.calcDoseDirect && ~this.isFieldBasedDoseCalc
                 [bixel.ix, bixel.physicalDose] = matRad_sampleDij(currRay.ix, dose, currRay.radDepths, ...
                                                                   currRay.radialDist_sq, this.dijSampling, currRay.bixelWidth);
             else
@@ -488,13 +534,34 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
         end
 
         function terma = rayTerma(this, currRay)
-            % TERMA of a bixel on the voxels of its ray
+            % TERMA of a bixel or a field shape on the voxels of its ray
+            if this.isFieldBasedDoseCalc
+                terma = this.fieldTerma(currRay);
+                return
+            end
             sigma = this.penumbraFWHM / sqrt(8 * log(2));
             terma = this.calcTerma(currRay.SAD, this.hardeningMu0, sigma, currRay.bixelWidth, ...
                                    this.fluenceProfile, currRay.rayPos_bev, currRay.radDepths, ...
                                    currRay.geoDepths, currRay.isoLatDists, this.hardeningBeta);
             if ~isempty(this.termaSoftening)
-                terma = terma .* this.softeningOfRay(this.termaSoftening, currRay.rayPos_bev, currRay.radDepths);
+                radius = sqrt(currRay.rayPos_bev(1)^2 + currRay.rayPos_bev(3)^2);
+                terma = terma .* this.softeningFactor(this.termaSoftening, radius, currRay.radDepths);
+            end
+        end
+
+        function terma = fieldTerma(this, currRay)
+            % TERMA of a field shape. The off-axis softening is evaluated for
+            % every voxel, since the ray covers the whole field
+            x = double(currRay.isoLatDists(:, 1));
+            z = double(currRay.isoLatDists(:, 2));
+            psi = interp2(currRay.fieldMap.coords, currRay.fieldMap.coords, currRay.fieldMap.map, x, z, 'linear', 0);
+            radius = sqrt((currRay.rayPos_bev(1) + x).^2 + (currRay.rayPos_bev(3) + z).^2);
+            if ~currRay.fieldMap.includesPrimaryFluence
+                psi = psi .* interp1(this.fluenceProfile(:, 1), this.fluenceProfile(:, 2), radius, 'linear', 0);
+            end
+            terma = this.fluenceToTerma(currRay.SAD, this.hardeningMu0, psi, currRay.radDepths, currRay.geoDepths, this.hardeningBeta);
+            if ~isempty(this.termaSoftening)
+                terma = terma .* this.softeningFactor(this.termaSoftening, radius, currRay.radDepths);
             end
         end
 
@@ -723,15 +790,20 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             dirs = dirsWorld([2 1 3], :);
         end
 
-        function factor = softeningOfRay(softening, rayPos, radDepths)
-            % Relative TERMA of the off-axis spectrum of a ray (see
+        function factor = softeningFactor(softening, radius, radDepths)
+            % Relative TERMA of the off-axis spectrum (see
             % matRad_VirtualSourceModel.getTermaSofteningFactor) at the
-            % radiological depths [mm], interpolated in the table of the
-            % radii in the isocenter plane and the depths
-            radius = min(sqrt(rayPos(1)^2 + rayPos(3)^2), softening.radius(end));
-            curve = interp1(softening.radius, softening.factor, radius, 'linear');
+            % radiological depths [mm] and the radius [mm] in the isocenter
+            % plane (one for all depths or one per depth), interpolated in
+            % the table of the radii and depths
+            radius = min(double(radius), softening.radius(end));
             depths = min(max(double(radDepths(:)), softening.depth(1)), softening.depth(end));
-            factor = interp1(softening.depth, curve(:), depths, 'linear');
+            if isscalar(radius)
+                curve = interp1(softening.radius, softening.factor, radius, 'linear');
+                factor = interp1(softening.depth, curve(:), depths, 'linear');
+            else
+                factor = interp2(softening.depth, softening.radius, softening.factor, depths, radius(:), 'linear');
+            end
             factor(~isfinite(factor)) = 1;
         end
 
@@ -771,7 +843,13 @@ classdef matRad_PhotonCollapsedConeEngine < DoseEngines.matRad_PencilBeamEngineA
             if nargin < 10
                 beta = 0;
             end
-            terma = psiLat .* (SAD ./ geoDists(:)).^2 .* DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(mu, beta, radDepths(:));
+            terma = DoseEngines.matRad_PhotonCollapsedConeEngine.fluenceToTerma(SAD, mu, psiLat, radDepths, geoDists, beta);
+        end
+
+        function terma = fluenceToTerma(SAD, mu, fluence, radDepths, geoDists, beta)
+            % TERMA of a relative fluence in the isocenter plane at the
+            % position of each voxel, see calcTerma for the other inputs
+            terma = fluence .* (SAD ./ geoDists(:)).^2 .* DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(mu, beta, radDepths(:));
             terma(~isfinite(terma)) = 0;
         end
 

@@ -48,7 +48,7 @@ modelName      = 'none';
 % retrieve bio model parameters
 pln.bioModel = matRad_bioModel(pln.radiationMode, quantityOpt, modelName);
 
-% retrieve scenarios for dose calculation and optimziation
+% retrieve scenarios for dose calculation and optimization
 pln.multScen = matRad_NominalScenario(ct);
 % dose calculation settings
 pln.propDoseCalc.doseGrid.resolution.x = 3; % [mm]
@@ -69,7 +69,8 @@ resultGUI = matRad_fluenceOptimization(dij, cst, pln);
 % This is a multileaf collimator leaf sequencing algorithm that is used in
 % order to modulate the intensity of the beams with multiple static
 % segments, so that translates each intensity map into a set of deliverable
-% aperture shapes.
+% aperture shapes. The apertures are then stored as field shapes with their
+% MLC in the stf, which replaces the bixels.
 resultGUI = matRad_sequencing(resultGUI, stf, pln, dij);
 [pln, stf] = matRad_aperture2collimation(pln, stf, resultGUI.sequencing, resultGUI.sequencing.apertureInfo);
 
@@ -90,9 +91,9 @@ colormap(jet);
 pln.propDoseCalc.engine = 'TOPAS';
 pln.propDoseCalc.beamProfile = 'phasespace';
 pln.propDoseCalc.externalCalculation = 'write';
-resultGUI_MC = matRad_calcDoseForward(ct, cst, stf, pln, resultGUI.w);
+resultGUI_MC = matRad_calcDoseForward(ct, cst, stf, pln);
 
 %% readout
 waitforbuttonpress; % We will wait since we do need to do the external calculation first
 pln.propDoseCalc.externalCalculation = resultGUI_MC.meta.TOPASworkingDir;
-resultGUI_MC = matRad_calcDoseForward(ct, cst, stf, pln, resultGUI.w);
+resultGUI_MC = matRad_calcDoseForward(ct, cst, stf, pln);
