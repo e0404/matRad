@@ -6,7 +6,12 @@ function indices = matRad_convRtssContours2Indices(structure,ct)
 %   indices = matRad_convRtssContours2Indices(contPoints,ct)
 %
 % input:
-%   structure:      information about a single structure
+%   structure:      information about a single structure. Contours are stored
+%                   in structure.item(i).points, the optional field
+%                   structure.item(i).geometricType holds the DICOM Contour
+%                   Geometric Type. CLOSEDPLANAR_XOR contours in the same
+%                   plane are combined by exclusive disjunction (e.g. to
+%                   represent holes), all others by union.
 %   ct:             matRad ct struct where the binary segmentations will
 %                   be aligned to
 %
@@ -15,7 +20,7 @@ function indices = matRad_convRtssContours2Indices(structure,ct)
 %                   contour
 %
 % References
-%   -
+%   DICOM PS3.3 C.8.8.6.3 Representing Inner and Outer Contours
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
@@ -31,6 +36,11 @@ function indices = matRad_convRtssContours2Indices(structure,ct)
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 matRad_cfg = MatRad_Config.instance();
 voiCube = zeros(ct.cubeDim);
+
+% CLOSEDPLANAR_XOR contours are first combined within their own plane, since
+% contours from different planes may be assigned to the same ct slice
+xorPlanes = struct('z', {}, 'slices', {}, 'mask', {});
+planeTolerance = 1e-3; % mm
 
 % loop over all closed contour items
 for i = 1:size(structure.item,2)
@@ -57,6 +67,16 @@ for i = 1:size(structure.item,2)
         
         binIn = poly2mask(coords1,coords2,ct.cubeDim(1),ct.cubeDim(2));
         
+        if matRad_isXorContour(structure.item(i))
+            planeIx = find(abs([xorPlanes.z] - dicomCtSlicePos) < planeTolerance, 1);
+            if isempty(planeIx)
+                xorPlanes(end + 1) = struct('z', dicomCtSlicePos, 'slices', slicesInMatradCt, 'mask', binIn);
+            else
+                xorPlanes(planeIx).mask = xor(xorPlanes(planeIx).mask, binIn);
+            end
+            continue
+        end
+
         % loop over all slices in matRad ct
         for j = 1:numel(slicesInMatradCt)
             voiCube(:,:,slicesInMatradCt(j)) = voiCube(:,:,slicesInMatradCt(j)) | binIn;
@@ -66,8 +86,19 @@ for i = 1:size(structure.item,2)
     
 end
 
+% add the combined XOR contours of each plane
+for i = 1:numel(xorPlanes)
+    for j = xorPlanes(i).slices
+        voiCube(:, :, j) = voiCube(:, :, j) | xorPlanes(i).mask;
+    end
+end
+
 indices = find(voiCube(:));
 
+end
+
+function isXor = matRad_isXorContour(item)
+isXor = isfield(item, 'geometricType') && strcmpi(item.geometricType, 'CLOSEDPLANAR_XOR');
 end
 
 function structureName = matRad_getStructureName(structure)
