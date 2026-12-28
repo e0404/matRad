@@ -290,3 +290,38 @@ phi = matRad_VirtualSourceModelTacke.radialGaussianBlur([0 50], [1 1], [0 50 70]
 assertElementsAlmostEqual(phi, [1; 0.5; 0], 'absolute', 0.01);
 % without blur the table is interpolated and zero beyond
 assertEqual(matRad_VirtualSourceModelTacke.radialGaussianBlur([0 10], [1 0.5], [5 20], 0), [0.75 0]);
+
+function phi = helper_fullTableBlur(knots, values, radius, sigma)
+% quadrature over all nodes of the table for every radius
+nodes = unique([knots 0:sigma / 10:knots(end)]);
+widths = diff(nodes);
+weights = ([widths 0] + [0 widths]) / 2 .* interp1(knots, values, nodes, 'linear', 0) .* nodes / sigma^2;
+phi = zeros(size(radius));
+for i = 1:numel(radius)
+    r = radius(i);
+    phi(i) = sum(weights .* exp(-(r - nodes).^2 / (2 * sigma^2)) .* besseli(0, r * nodes / sigma^2, 1));
+end
+
+function test_radialGaussianBlurWindow
+% the nodes around each radius give the same values as the whole table
+knots = [0 0.3 7 20.05 50 120];
+values = [1 1.02 1.05 0.9 0.4 0.1];
+for sigma = [40 2 0.05]
+    around = knots' + sigma * [-9.5 -3 -0.33 0 0.05 1 8.99 9.5];
+    radius = [around(around >= 0); 3.21; 85; 120 + 20 * sigma; 1000];
+    phi = matRad_VirtualSourceModelTacke.radialGaussianBlur(knots, values, radius, sigma);
+    assertElementsAlmostEqual(phi, helper_fullTableBlur(knots, values, radius, sigma), 'absolute', 1e-12);
+end
+
+function test_fluenceCloseToFluencePlane
+% the blur vanishes at the fluence plane, which must not refine the
+% quadrature without bound: the whole table would need 4.7e9 nodes at the
+% first and 4.7e6 nodes at the last distance
+model = matRad_VirtualSourceModelTacke(struct('focalSpotFWHM', 1, 'fluencePlaneDistance', 1000, 'fluenceRadius', [0 200], 'fluence', [1 0]));
+model.bindToMachine(struct('meta', struct('radiationMode', 'photons', 'SAD', 1000), 'data', struct()));
+x = [0 1 50 100 199 210];
+for distance = [1000.001 999.999 1000 1000 + 1e-7 1001]
+    phi = model.getFluence(x, zeros(size(x)), distance);
+    % the trapezoidal rule is off by 8e-4 on the axis
+    assertElementsAlmostEqual(phi, max(0, 1 - x * 1000 / distance / 200), 'absolute', 1e-3);
+end

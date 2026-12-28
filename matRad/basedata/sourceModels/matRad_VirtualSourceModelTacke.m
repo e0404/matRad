@@ -358,7 +358,11 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             %
             % with the scaled modified Bessel function I0e(x) = I0(x) exp(-x),
             % integrated with the trapezoidal rule on the knots refined to
-            % sigma / stepsPerSigma (default 10).
+            % sigma / stepsPerSigma (default 10). Only the nodes within 9
+            % sigma of each radius are used, beyond which the Gaussian is
+            % below 3e-18 of its maximum. This bounds the memory for a
+            % narrow Gaussian. A sigma below 1e-9 of the last knot only
+            % interpolates.
             if nargin < 5
                 stepsPerSigma = 10;
             end
@@ -366,21 +370,27 @@ classdef matRad_VirtualSourceModelTacke < matRad_VirtualSourceModel
             values = double(values(:)');
             shape = size(radius);
             radius = double(radius(:));
-            if sigma <= 0
+            if sigma <= 1e-9 * knots(end)
                 phi = reshape(interp1(knots, values, radius, 'linear', 0), shape);
                 return
             end
-            nodes = unique([knots 0:sigma / stepsPerSigma:knots(end)]);
-            f = interp1(knots, values, nodes, 'linear', 0);
-            widths = diff(nodes);
-            weights = ([widths 0] + [0 widths]) / 2 .* f .* nodes / sigma^2;
+            step = sigma / stepsPerSigma;
+            offsets = -ceil(9 * stepsPerSigma):ceil(9 * stepsPerSigma);
             phi = zeros(size(radius));
-            chunkSize = max(1, floor(4e6 / numel(nodes)));
+            chunkSize = max(1, floor(1e6 / (numel(offsets) + numel(knots))));
             for first = 1:chunkSize:numel(radius)
                 ix = first:min(first + chunkSize - 1, numel(radius));
                 r = radius(ix);
-                kernel = exp(-(r - nodes).^2 / (2 * sigma^2)) .* besseli(0, r * nodes / sigma^2, 1);
-                phi(ix) = kernel * weights';
+                % one row of nodes per radius: the multiples of the step and
+                % the knots in its window. Nodes outside of the table and
+                % knots outside of the window collapse onto the ends, where
+                % their intervals have no width
+                lattice = min(max((round(r / step) + offsets) * step, 0), knots(end));
+                nodes = sort([lattice min(max(knots, lattice(:, 1)), lattice(:, end))], 2);
+                f = reshape(interp1(knots, values, nodes(:), 'linear', 0), size(nodes));
+                integrand = f .* (nodes / sigma) .* exp(-((r - nodes) / sigma).^2 / 2) .* besseli(0, (r / sigma) .* (nodes / sigma), 1);
+                widths = diff(nodes, 1, 2) / sigma;
+                phi(ix) = sum(widths .* (integrand(:, 1:end - 1) + integrand(:, 2:end)) / 2, 2);
             end
             phi = reshape(phi, shape);
         end
