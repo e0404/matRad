@@ -137,6 +137,27 @@ pln.propDoseCalc.precision = 'single';
 doseSingle = helper_openFieldDose(ct, cst, stf, pln);
 assertElementsAlmostEqual(double(doseSingle), doseWide, 'relative', 1e-3, 1e-4 * max(doseWide(:)));
 
+function test_fullScatterReachesBixelDiagonal
+% the corners of a wide bixel are farther from its ray than its edges, so its
+% scatter reaches farthest along the diagonal
+[ct, cst, pln, stf] = helper_waterField(80, 80);
+pln.propDoseCalc.geometricLateralCutOff = 60; % include the voxel below
+pln.propDoseCalc.enableDijSampling = false;
+precision = {'double', 'single'};
+for i = 1:2
+    pln.propDoseCalc.precision = precision{i};
+    engine = DoseEngines.matRad_PhotonPencilBeamSVDEngine(pln);
+    dij = engine.calcDoseInfluence(ct, cst, stf);
+    assertElementsAlmostEqual(double(engine.bixelLateralCutOff), 170 + 80 / sqrt(2), 'relative', 1e-6);
+
+    % in the isocenter plane, 212 mm from the ray at x = z = -40 mm
+    rayPos = reshape([stf.ray.rayPos_bev], 3, []);
+    column = find(rayPos(1, :) == -40 & rayPos(3, :) == -40);
+    bixel = reshape(full(dij.physicalDose{1}(:, column)), ct.cubeDim);
+    assertTrue(bixel(10, 26, 26) > 0);
+    assertTrue(all(isfinite(bixel(:))));
+end
+
 function test_thinningPreservesDose
 % far voxels are thinned out before their dose is calculated, which must not
 % change the expected dose

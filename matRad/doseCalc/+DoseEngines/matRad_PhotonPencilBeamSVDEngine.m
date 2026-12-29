@@ -250,6 +250,12 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             % precalculate convolved kernel size and distances
             kernelConvLimit = fieldLimit + gaussLimit + kernelLimit;
+            if ~this.isFieldBasedDoseCalc
+                % the dose of a bixel reaches farthest along its diagonal (see
+                % initBixelCutOff), the grid has to cover this distance along x and z
+                diagonalLimit = ceil((this.kernelCutOff + this.fieldWidth / sqrt(2)) / this.intConvResolution) + 1;
+                kernelConvLimit = max(kernelConvLimit, cast(diagonalLimit, this.precision));
+            end
             % The FFT convolution places the first fluence pixel at
             % -fieldLimit*intConvResolution; shift the grid by the actual
             % position of the first pixel
@@ -514,7 +520,7 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             % dosimetricLateralCutOff of their dose in the middle of the beam.
             % Towards the edges, the dose is lower and a larger fraction of it
             % comes from the far side of the beam and is lost
-            maxDistance = double(this.kernelCutOff + this.fieldWidth / 2); % the convolved kernels vanish beyond
+            maxDistance = double(this.kernelCutOff + this.fieldWidth / sqrt(2)); % range of the kernels from the corners of the bixel
             if this.dosimetricLateralCutOff == 1
                 scatterReach = maxDistance;
             elseif this.dosimetricLateralCutOff == 0
@@ -785,7 +791,8 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             % check if we have valid dose values and adjust numerical instabilities
             % from fft convolution
-            bixelDose(bixelDose < 0 & bixelDose > -1e-14) = 0;
+            tolerance = max(1e-14, 10 * eps(matRad_underlyingTypeCompat(bixelDose)));
+            bixelDose(bixelDose < 0 & bixelDose > -tolerance) = 0;
             if ~ignoreInvalidValues && any(isnan(bixelDose) | bixelDose<0)
                 matRad_cfg = MatRad_Config.instance();
                 matRad_cfg.dispError([ ...
