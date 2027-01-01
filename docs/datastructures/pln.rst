@@ -130,13 +130,17 @@ The following properties of the pln struct can additionally be adjusted. If they
     If the dose grid resolution equals the CT resolution along an axis, the dose grid is identical to the CT grid along this axis.
     Instead of a resolution only, the voxel center coordinates ``pln.propDoseCalc.doseGrid.x``, ``.y`` and ``.z`` can be provided directly, in which case the dose grid is used as given.
 
-**pln.propDoseCalc.defaultLateralCutOff**
-
-    Specifies the lateral cutoff. Default: *0.995* rel.
-
-**pln.propDoseCalc.defaultGeometricCutOff**
+**pln.propDoseCalc.geometricLateralCutOff**
 
     Specifies the geometric cutoff. Default: *50* mm.
+
+**pln.propDoseCalc.dosimetricLateralCutOff**
+
+    Fraction of the dose that is kept by the lateral cut-off, between 0 and 1. The SVD pencil beam engine uses it to adapt the reach of the bixels to the size of each beam, see :ref:`svd_scatter_cutoff`. Default: *0.995*.
+
+**pln.propDoseCalc.enableDijSampling** / **pln.propDoseCalc.dijSampling** (SVD pencil beam engine)
+
+    Lateral sampling of the dose influence matrix with the parameters ``relDoseThreshold``, ``latCutOff``, ``type`` and ``deltaRadDepth`` (see :func:`matRad_sampleDij`). ``thinningFactor`` and ``thinningCutOff`` thin out the voxels far from a bixel before the dose calculation, see :ref:`svd_scatter_cutoff`. Default: *true*.
 
 **pln.propDoseCalc.TG43approximation**, **pln.propDoseCalc.DistanceCutoff**
 

@@ -61,47 +61,23 @@ switch dijSampling.type
         matRad_cfg.dispError('Dij Sampling mode ''%s'' not known!', dijSampling.type);
 end
 
-bixelDoseCore = bixelDose(ixCore);
-
 if all(ixCore)
     ixNew = ix;
-    bixelDoseNew = bixelDoseCore;
+    bixelDoseNew = bixelDose;
     return
 end
 
 linIxTail = find(~ixCore);
-numTail = numel(linIxTail);
 bixelDoseTail = bixelDose(linIxTail);
-ixTail = ix(linIxTail);
 
-radDepthCluster = int32(ceil(radDepthV(linIxTail)));
-maxRadDepth = double(max(radDepthCluster));
-numClusterEdges = max(2, floor(maxRadDepth / dijSampling.deltaRadDepth));
-clusterEdges = int32(linspace(0, maxRadDepth, numClusterEdges));
-clusterEdges(end) = clusterEdges(end) + 1;
+% maximum tail dose in the radiological depth cluster of each voxel
+cluster = floor(max(double(radDepthV(linIxTail)), 0) / dijSampling.deltaRadDepth) + 1;
+thresholdDose = accumarray(cluster(:), bixelDoseTail(:), [], @max);
+thresholdDose = reshape(thresholdDose(cluster), size(bixelDoseTail));
 
-ixNew = zeros(numTail, 1);
-bixelDoseNew = zeros(numTail, 1);
-linIx = int32(1:numTail)';
-counter = 1;
+ixSamp = thresholdDose > 0 & rand(size(bixelDoseTail)) .* thresholdDose <= bixelDoseTail;
 
-for i = 1:numel(clusterEdges) - 1
-    ixTmp = linIx(radDepthCluster >= clusterEdges(i) & radDepthCluster < clusterEdges(i + 1));
-    if isempty(ixTmp)
-        continue
-    end
-    subDose = bixelDoseTail(ixTmp);
-    subIx = ixTail(ixTmp);
-    thresholdDose = max(subDose);
-    ixSamp = rand(numel(subDose), 1) <= (subDose / thresholdDose);
-    numSamples = sum(ixSamp);
-
-    ixNew(counter:counter + numSamples - 1, 1) = subIx(ixSamp);
-    bixelDoseNew(counter:counter + numSamples - 1, 1) = thresholdDose;
-    counter = counter + numSamples;
-end
-
-ixNew = [ix(ixCore); ixNew(1:counter - 1)];
-bixelDoseNew = [bixelDoseCore; bixelDoseNew(1:counter - 1)];
+ixNew = [ix(ixCore); ix(linIxTail(ixSamp))];
+bixelDoseNew = [bixelDose(ixCore); thresholdDose(ixSamp)];
 
 end

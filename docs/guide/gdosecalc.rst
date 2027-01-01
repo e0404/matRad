@@ -162,7 +162,31 @@ For the photon dose calculation, there are three main possibilities to speed up 
 Scatter of wide fields
 ######################
 
-``pln.propDoseCalc.geometricLateralCutOff`` also limits how far the scatter of a bixel reaches. A dose influence matrix therefore misses scatter in fields that are wider than about twice this distance, and the missing part grows with depth. On the central axis in water, the dose of open fields of the Generic machine is too low by:
+In wide beams, a considerable part of the dose is scatter from distant bixels. The SVD pencil beam engine therefore adapts the lateral reach of the bixels to each beam. From the positions of all bixels of the beam in ``stf``, it determines the smallest reach that keeps the fraction ``pln.propDoseCalc.dosimetricLateralCutOff`` (0.995) of the dose in the middle of the beam, if all bixels have the same weight, at 200 mm depth in water. The reach is at least ``pln.propDoseCalc.geometricLateralCutOff`` (50 mm) and at most the range of the kernels (about 180 mm for the Generic machine). Half of the bixel diagonal is added to it, so that it applies to the whole area of a bixel. The dose is only calculated in the region covered by the bixels of the beam and a margin of ``geometricLateralCutOff``.
+
+====================  ===============================
+open field            reach (bixels of 10 mm)
+====================  ===============================
+5 x 5 cm\ :sup:`2`    50 mm
+10 x 10 cm\ :sup:`2`  65 mm
+15 x 15 cm\ :sup:`2`  95 mm
+20 x 20 cm\ :sup:`2`  120 mm
+30 x 30 cm\ :sup:`2`  165 mm
+====================  ===============================
+
+Special values are 1, which includes all scatter, and 0, which only applies ``geometricLateralCutOff`` as in earlier versions. Two properties of the adaptive reach are worth knowing:
+
+* The dose of a bixel depends slightly on the extent of its beam. A beam with few bixels has a shorter reach.
+* Outside of the middle of the beam, more is lost. With the default, the mean target dose of open beams was 0.4 to 0.7 % too low in three patient cases, and the dose outside of the target 1 to 3 % (voxels above 10 % of the maximum dose).
+
+To limit time and memory, the adaptive reach is combined with the sampling of the dose influence matrix:
+
+* Farther than ``dijSampling.thinningCutOff`` (50 mm) from a bixel, the dose is only calculated in a random selection of one out of ``dijSampling.thinningFactor`` (4) voxels, which get a correspondingly higher dose. A factor of 1 switches the thinning off.
+* The remaining voxels outside of the core of the bixel are sampled as described for :func:`matRad_sampleDij`.
+
+Both keep the expected dose. In voxels of a uniformly weighted 20 x 20 cm\ :sup:`2` field in water, the noise is about 1.6 % at 100 mm and 2.4 % at 200 mm depth (bixels of 10 mm, voxels of 5 mm). ``pln.propDoseCalc.enableDijSampling = false`` calculates all voxels.
+
+With ``dosimetricLateralCutOff = 0``, the dose of wide beams is too low. On the central axis in water, open fields of the Generic machine are then too low by:
 
 ====================  ==============  ===============
 field                 at 50 mm depth  at 200 mm depth
@@ -171,8 +195,6 @@ field                 at 50 mm depth  at 200 mm depth
 20 x 20 cm\ :sup:`2`  6 %             14 %
 30 x 30 cm\ :sup:`2`  9 %             20 %
 ====================  ==============  ===============
-
-A field-based calculation (see :ref:`field_dose`) applies the cut-off outside of the field and includes the scatter within it, so it can be used to check the final dose of a wide field. A larger cut-off recovers the scatter in the dose influence matrix, but takes more time and memory: 100 mm is sufficient up to about 20 x 20 cm\ :sup:`2` and took about twice as long in a head and neck case, 150 mm took three times as long.
 
 Particles
 ^^^^^^^^^
@@ -249,7 +271,7 @@ Photon plans imported from DICOM already contain field shapes (see :ref:`field_s
 
 Since the dose is linear in the fluence, the engines combine all segments of a beam to a single fluence map when they initialize the beam. The calculation time therefore does not depend on the number of segments. The penumbra and the primary fluence of the machine are applied as follows, unless a net map already contains them:
 
-* The SVD pencil beam engine applies the primary fluence of the machine and the penumbra of the kernel data (``penumbraFWHMatIso``), the same for all edges. Its bixel-based calculation cuts off the scatter of each bixel at ``geometricLateralCutOff`` (50 mm by default), so the field-based dose of wide fields is higher (see :ref:`svd_scatter_cutoff`).
+* The SVD pencil beam engine applies the primary fluence of the machine and the penumbra of the kernel data (``penumbraFWHMatIso``), the same for all edges. All scatter within the field is included, whereas the bixels of a dose influence matrix have a limited reach (see :ref:`svd_scatter_cutoff`).
 * The collapsed cone engine blurs the edges of each device separately: the focal spot of the virtual source model is projected through the planes of the MLC or the jaws in ``machine.meta.headGeometry``, and the edges of the MLC are additionally blurred by the shape of the leaves. A net map does not tell which device forms an edge, so it gets the penumbra of the bixel edges.
 * TOPAS simulates the MLC below the photon phase space, which lies ``pln.propDoseCalc.photonPhaseSpaceDistance`` (460 mm) from the source. It needs segments of a single MLC with leaves along x, of jaws, or of both. The jaws are above the phase space, so the simulated leaves close the area they cover. The simulated leaves are 80 mm thick with parallel sides, and their positions apply to their center, so fields are slightly smaller than defined in the isocenter plane.
 * The other photon engines do not support field shapes.

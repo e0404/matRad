@@ -66,6 +66,10 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
         Fpre;                           %precomputed fluence if uniform fluence used for calculation
         interpKernelCache;              %Kernel interpolators (cached if precomputation per beam possible)
+
+        bixelLateralCutOff              % lateral distance [mm] around the rays of the current beam within which the dose of a bixel is calculated
+        thinningFactor = 1              % inverse fraction of the voxels calculated beyond thinningDistance (1: all)
+        thinningDistance                % lateral distance [mm] around a ray at which the thinning starts
     end
 
 
@@ -117,6 +121,10 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             this.dijSampling.latCutOff        = 20;
             this.dijSampling.type             = 'radius';
             this.dijSampling.deltaRadDepth    = 5;
+            % beyond thinningCutOff [mm], the dose of a bixel is only calculated
+            % in 1 / thinningFactor of the voxels
+            this.dijSampling.thinningFactor   = 4;
+            this.dijSampling.thinningCutOff   = 50;
         end
     end
 
@@ -242,6 +250,12 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             % precalculate convolved kernel size and distances
             kernelConvLimit = fieldLimit + gaussLimit + kernelLimit;
+            if ~this.isFieldBasedDoseCalc
+                % the dose of a bixel reaches farthest along its diagonal (see
+                % initBixelCutOff), the grid has to cover this distance along x and z
+                diagonalLimit = ceil((this.kernelCutOff + this.fieldWidth / sqrt(2)) / this.intConvResolution) + 1;
+                kernelConvLimit = max(kernelConvLimit, cast(diagonalLimit, this.precision));
+            end
             % The FFT convolution places the first fluence pixel at
             % -fieldLimit*intConvResolution; shift the grid by the actual
             % position of the first pixel
@@ -254,6 +268,11 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             % that storage within the influence matrix may be subject to sampling
             this.effectiveLateralCutOff = this.geometricLateralCutOff + this.fieldWidth/sqrt(2);
 
+            % bixels may reach farther within this region, see initBixelCutOff
+            this.bixelLateralCutOff = this.effectiveLateralCutOff;
+            if ~(this.dosimetricLateralCutOff >= 0 && this.dosimetricLateralCutOff <= 1)
+                matRad_cfg.dispError('dosimetricLateralCutOff must be between 0 and 1!');
+            end
 
             % Check if we can precompute fluence and precompute kernel
             % convolution if we use a uniform fluence
@@ -330,6 +349,16 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
                 this.interpKernelCache = this.getKernelInterpolators(this.Fpre);
             end
 
+            if ~this.isFieldBasedDoseCalc
+                this.initBixelCutOff(currBeam);
+            end
+            this.initThinning();
+            if this.thinningFactor > 1
+                % every ray keeps one random group of the voxels far from it
+                currBeam.voxelDirections = currBeam.bevCoords ./ sqrt(sum(currBeam.bevCoords.^2, 2));
+                currBeam.thinningGroup = randi(this.thinningFactor, size(currBeam.bevCoords, 1), 1);
+            end
+
             % combine the field shape of each ray (usually one) to a single
             % convolved fluence, so that the ray only has to interpolate
             if this.isFieldBasedDoseCalc
@@ -402,6 +431,10 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
                 if isfield(currRay, 'primaryFluenceWeight')
                     bixel.physicalDose = bixel.physicalDose * currRay.primaryFluenceWeight;
+                end
+
+                if isfield(currRay, 'thinningWeight')
+                    bixel.physicalDose = bixel.physicalDose .* currRay.thinningWeight;
                 end
 
                 % sample dose only for bixel based dose calculation
@@ -477,6 +510,118 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
             end
 
             [ixNew, bixelDoseNew] = matRad_sampleDij(ix, bixelDose, radDepthV, rad_distancesSq, this.dijSampling, bixelWidth);
+        end
+
+        function initBixelCutOff(this, currBeam)
+            % Sets the lateral reach of the bixels of a beam. The wider the
+            % beam, the more of its dose is scatter from distant bixels. The
+            % reach is therefore the smallest one with which all bixels
+            % together, equally weighted, still give the fraction
+            % dosimetricLateralCutOff of their dose in the middle of the beam.
+            % Towards the edges, the dose is lower and a larger fraction of it
+            % comes from the far side of the beam and is lost
+            maxDistance = double(this.kernelCutOff + this.fieldWidth / sqrt(2)); % range of the kernels from the corners of the bixel
+            if this.dosimetricLateralCutOff == 1
+                scatterReach = maxDistance;
+            elseif this.dosimetricLateralCutOff == 0
+                scatterReach = 0;
+            else
+                interpKernels = this.interpKernelCache;
+                if strcmp(this.bixelPrimaryFluence, 'convolved')
+                    interpKernels = this.getKernelInterpolators(this.convolvePenumbra(this.Fpre));
+                end
+
+                % lateral dose profile of a bixel, at a depth where scatter matters
+                scatterDepth = 200; % [mm]
+                m = this.machine.data.m;
+                betas = this.machine.data.betas;
+                depthDose = betas ./ (betas - m) .* (exp(-m * scatterDepth) - exp(-betas * scatterDepth));
+                distance = (0:floor(maxDistance))';
+                profile = zeros(size(distance));
+                for ik = 1:numel(interpKernels)
+                    profile = profile + double(depthDose(ik) * interpKernels{ik}(distance, zeros(size(distance))));
+                end
+
+                rayPos = double(reshape([currBeam.ray.rayPos_bev], 3, [])');
+                centralDistance = sqrt(sum((rayPos - mean(rayPos, 1)).^2, 2));
+                centralRays = find(centralDistance <= max(20, min(centralDistance) + 1e-3))'; % [mm]
+                scatterReach = 0;
+                for j = centralRays
+                    distanceIx = ceil(sqrt((rayPos(:, 1) - rayPos(j, 1)).^2 + (rayPos(:, 3) - rayPos(j, 3)).^2)) + 1;
+                    numBixels = accumarray(distanceIx(distanceIx <= numel(distance)), 1, size(distance));
+                    dose = cumsum(numBixels .* profile);
+                    scatterReach = max(scatterReach, distance(find(dose >= this.dosimetricLateralCutOff * dose(end), 1)));
+                end
+                scatterReach = min(scatterReach + this.fieldWidth / sqrt(2), maxDistance);
+            end
+            this.bixelLateralCutOff = max(this.effectiveLateralCutOff, scatterReach);
+
+            matRad_cfg = MatRad_Config.instance();
+            matRad_cfg.dispInfo('\tLateral reach of the bixels: %.0f mm\n', this.bixelLateralCutOff);
+        end
+
+        function initThinning(this)
+            % Sets up the thinning of the voxels far from a ray. It is part of
+            % the dij sampling, but takes place before the dose calculation
+            this.thinningFactor = 1;
+            if ~this.enableDijSampling || this.isFieldBasedDoseCalc || ~isfield(this.dijSampling, 'thinningFactor')
+                return
+            end
+
+            factor = this.dijSampling.thinningFactor;
+            if ~(isnumeric(factor) && isscalar(factor) && isfinite(factor) && factor >= 1 && factor == round(factor))
+                matRad_cfg = MatRad_Config.instance();
+                matRad_cfg.dispError('dijSampling.thinningFactor must be a positive integer!');
+            end
+
+            % never thin out the core of the sampling
+            cutOff = this.dijSampling.latCutOff;
+            if isfield(this.dijSampling, 'thinningCutOff')
+                cutOff = max(cutOff, this.dijSampling.thinningCutOff);
+            end
+            this.thinningDistance = cutOff + this.fieldWidth / sqrt(2);
+            if this.thinningDistance < this.bixelLateralCutOff
+                this.thinningFactor = double(factor);
+            end
+        end
+
+        function lateralRayCutOff = getLateralDistanceFromDoseCutOffOnRay(this, ~)
+            lateralRayCutOff = this.bixelLateralCutOff;
+        end
+
+        function ray = getRayGeometryFromBeam(this, ray, currBeam)
+            % Thins out the voxels far from the ray before their geometry and
+            % dose are calculated. The kept voxels get a higher weight, so the
+            % expected dose does not change
+            if this.thinningFactor == 1
+                ray = getRayGeometryFromBeam@DoseEngines.matRad_PencilBeamEngineAbstract(this, ray, currBeam);
+                return
+            end
+
+            % voxels within a cone around the ray, i.e. within the lateral
+            % distance scaled from the isocenter plane to the voxel
+            rayDirection = reshape(ray.targetPoint_bev - ray.sourcePoint_bev, 3, 1);
+            rayDirection = cast(rayDirection / norm(rayDirection), this.precision);
+            cosAngle = currBeam.voxelDirections * rayDirection;
+            isNear = cosAngle >= cos(atan(this.thinningDistance / ray.SAD));
+            % the superclass applies the exact cut-off, the tolerance covers rounding
+            isReached = cosAngle >= cos(atan(this.bixelLateralCutOff / ray.SAD)) - 1e-5;
+            isKept = isNear | (isReached & currBeam.thinningGroup == randi(this.thinningFactor));
+
+            currBeam.validCoordsAll = currBeam.validCoordsAll & isKept;
+            currBeam.validCoords = cellfun(@(valid) valid & isKept, currBeam.validCoords, 'UniformOutput', false);
+            ray = getRayGeometryFromBeam@DoseEngines.matRad_PencilBeamEngineAbstract(this, ray, currBeam);
+
+            weight = cast([this.thinningFactor; 1], this.precision);
+            ray.thinningWeight = cellfun(@(valid) weight(isNear(valid) + 1), ray.validCoords, 'UniformOutput', false);
+        end
+
+        function scenRay = extractSingleScenarioRay(this, ray, scenIdx)
+            scenRay = extractSingleScenarioRay@DoseEngines.matRad_PencilBeamEngineAbstract(this, ray, scenIdx);
+            if isfield(scenRay, 'thinningWeight')
+                ctScen = this.multScen.linearMask(this.multScen.scenNum(scenIdx), 1);
+                scenRay.thinningWeight = scenRay.thinningWeight{ctScen};
+            end
         end
 
         function [ray] = initRay(this,currBeam,j)
@@ -646,7 +791,8 @@ classdef matRad_PhotonPencilBeamSVDEngine < DoseEngines.matRad_PencilBeamEngineA
 
             % check if we have valid dose values and adjust numerical instabilities
             % from fft convolution
-            bixelDose(bixelDose < 0 & bixelDose > -1e-14) = 0;
+            tolerance = max(1e-14, 10 * eps(matRad_underlyingTypeCompat(bixelDose)));
+            bixelDose(bixelDose < 0 & bixelDose > -tolerance) = 0;
             if ~ignoreInvalidValues && any(isnan(bixelDose) | bixelDose<0)
                 matRad_cfg = MatRad_Config.instance();
                 matRad_cfg.dispError([ ...
