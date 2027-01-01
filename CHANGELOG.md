@@ -95,6 +95,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The DICOM import of photon arcs and sliding window fields used the leaf positions and the gantry angle at the start of each control point interval for the whole interval. It now imports the motion, with one beam per interval of an arc
 - `matRad_DicomExporter`: photon RTPlans had one control point per aperture, which describes leaves that move continuously from one aperture to the next. Each aperture now has a control point at its start and its end
 - `DoseEngines.matRad_TopasMCEngine`: the simulated photon MLC was rotated by 180 degrees around the beam axis, and its position depended on `machine.meta.SCD`, which only fitted the phase space for an SCD of 500 mm. The position now follows from the new property `photonPhaseSpaceDistance`
+- RTSTRUCT import: contours of the type `CLOSEDPLANAR_XOR` are now combined by exclusive disjunction within their plane as specified by DICOM, so that holes in ring structures are no longer filled (`matRad_importDicomRtss`, `matRad_convRtssContours2Indices`). `CLOSED_PLANAR` contours are still united (#965)
 
 ### Changed
 

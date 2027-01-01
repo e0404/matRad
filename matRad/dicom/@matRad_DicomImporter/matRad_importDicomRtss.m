@@ -133,6 +133,7 @@ for i = 1:numOfContStructs % loop over every structure
                                     'mm - no ct data available.\n']);
         else
             obj.importRtss.structures(i).item(j).points = [structX, structY, structZ];
+            obj.importRtss.structures(i).item(j).geometricType = structSlice.ContourGeometricType;
         end
             
     end
