@@ -7,8 +7,9 @@
  *   dose = matRad_collapsedConeMex(terma, rho, voxelSize, dirs, weights, att, origin, numThreads)
  *
  * input:
- *   terma:       3D single or double array of TERMA
- *   rho:         3D single or double array of relative electron densities (same size and class as terma)
+ *   terma:       3D single or double array of TERMA, or 4D array with one TERMA per kernel component
+ *                (size nComponents along the fourth dimension)
+ *   rho:         3D single or double array of relative electron densities (same class as terma, size of one TERMA)
  *   voxelSize:   voxel size along the three array dimensions [mm]
  *   dirs:        3 x nDirs unit transport directions in array axes
  *   weights:     nComponents x nDirs kernel weights of the exponential
@@ -22,7 +23,7 @@
  *   numThreads:  (optional) number of OpenMP threads, 0 = default
  *
  * output:
- *   dose:        3D array of deposited dose (same size and class as terma)
+ *   dose:        3D array of deposited dose (same size and class as rho)
  *
  * %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
  *
@@ -124,8 +125,10 @@ inline std::ptrdiff_t roundShift(double x)
     return static_cast<std::ptrdiff_t>(std::floor(x + 0.5));
 }
 
+// termaStride is the offset between the TERMA arrays of the components, zero
+// if they share one TERMA
 template <typename T>
-void transportDirection(const T* terma, const T* rho, T* dose, const Grid& grid, const double dir[3],
+void transportDirection(const T* terma, std::ptrdiff_t termaStride, const T* rho, T* dose, const Grid& grid, const double dir[3],
                         const Component<T>* comps, std::ptrdiff_t numComps)
 {
     T flow[maxComponents];
@@ -176,23 +179,20 @@ void transportDirection(const T* terma, const T* rho, T* dose, const Grid& grid,
                     continue;
                 }
                 const std::ptrdiff_t ix = p * stride[k] + i * stride[t1] + j * stride[t2];
-                const T t = terma[ix];
-                if (t == T(0)) {
-                    bool zeroFlow = true;
-                    for (std::ptrdiff_t c = 0; c < numComps; ++c) {
-                        if (flow[c] != T(0)) {
-                            zeroFlow = false;
-                            break;
-                        }
+                bool isEmpty = true;
+                for (std::ptrdiff_t c = 0; c < numComps; ++c) {
+                    if (terma[ix + c * termaStride] != T(0) || flow[c] != T(0)) {
+                        isEmpty = false;
+                        break;
                     }
-                    if (zeroFlow) {
-                        continue;
-                    }
+                }
+                if (isEmpty) {
+                    continue;
                 }
                 const T dt = step * rho[ix];
                 T d = T(0);
                 for (std::ptrdiff_t c = 0; c < numComps; ++c) {
-                    depositStep(dt, t, comps[c], flow[c], d);
+                    depositStep(dt, terma[ix + c * termaStride], comps[c], flow[c], d);
                 }
                 dose[ix] += d;
             }
@@ -211,7 +211,7 @@ void directionComponents(const T* weights, const T* att, std::ptrdiff_t d, std::
 }
 
 template <typename T>
-void transportAll(const T* terma, const T* rho, T* dose, const Grid& grid, const double* dirs,
+void transportAll(const T* terma, std::ptrdiff_t termaStride, const T* rho, T* dose, const Grid& grid, const double* dirs,
                   const T* weights, const T* att, std::ptrdiff_t numComps, std::ptrdiff_t numDirs,
                   std::size_t numVox, int numThreads)
 {
@@ -230,7 +230,7 @@ void transportAll(const T* terma, const T* rho, T* dose, const Grid& grid, const
 #pragma omp for schedule(static)
             for (std::ptrdiff_t d = 0; d < numDirs; ++d) {
                 directionComponents(weights, att, d, numComps, comps);
-                transportDirection(terma, rho, buffers[tid].data(), grid, dirs + 3 * d, comps, numComps);
+                transportDirection(terma, termaStride, rho, buffers[tid].data(), grid, dirs + 3 * d, comps, numComps);
             }
         }
         for (int t = 0; t < numThreads; ++t) {
@@ -249,7 +249,7 @@ void transportAll(const T* terma, const T* rho, T* dose, const Grid& grid, const
     Component<T> comps[maxComponents];
     for (std::ptrdiff_t d = 0; d < numDirs; ++d) {
         directionComponents(weights, att, d, numComps, comps);
-        transportDirection(terma, rho, dose, grid, dirs + 3 * d, comps, numComps);
+        transportDirection(terma, termaStride, rho, dose, grid, dirs + 3 * d, comps, numComps);
     }
 }
 
@@ -273,11 +273,11 @@ std::vector<T> readNumericVector(const mxArray* arr)
 }
 
 template <typename T>
-void runMex(int nrhs, const mxArray* prhs[], mxArray* plhs[], mwSize numDims, const mwSize* dims,
-            std::size_t numVox, std::ptrdiff_t numDirs, std::ptrdiff_t numComps, int numThreads)
+void runMex(int nrhs, const mxArray* prhs[], mxArray* plhs[], const mwSize dims[3],
+            std::size_t numVox, std::ptrdiff_t termaStride, std::ptrdiff_t numDirs, std::ptrdiff_t numComps, int numThreads)
 {
     Grid grid = {{1, 1, 1}, {0.0, 0.0, 0.0}, {0, 0, 0}};
-    for (mwSize d = 0; d < numDims; ++d) {
+    for (int d = 0; d < 3; ++d) {
         grid.n[d] = static_cast<std::ptrdiff_t>(dims[d]);
     }
     const std::vector<double> s = readNumericVector<double>(prhs[2]);
@@ -314,7 +314,7 @@ void runMex(int nrhs, const mxArray* prhs[], mxArray* plhs[], mwSize numDims, co
     const T* rhoPtr = static_cast<const T*>(mxGetData(prhs[1]));
     T* dosePtr = static_cast<T*>(mxGetData(plhs[0]));
 
-    transportAll<T>(termaPtr, rhoPtr, dosePtr, grid, dirs.data(), weights.data(), att.data(),
+    transportAll<T>(termaPtr, termaStride, rhoPtr, dosePtr, grid, dirs.data(), weights.data(), att.data(),
                     numComps, numDirs, numVox, numThreads);
 }
 
@@ -356,12 +356,21 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     }
 
     const mwSize numDims = mxGetNumberOfDimensions(prhs[0]);
-    const mwSize* dims = mxGetDimensions(prhs[0]);
-    if (numDims > 3) {
-        mexErrMsgIdAndTxt("matRad:collapsedConeMex:dims", "TERMA must be a 3D array.");
+    if (numDims > 4) {
+        mexErrMsgIdAndTxt("matRad:collapsedConeMex:dims", "TERMA must be a 3D array or a 4D array with one TERMA per kernel component.");
     }
-    const std::size_t numVox = mxGetNumberOfElements(prhs[0]);
-    if (mxGetNumberOfElements(prhs[1]) != numVox) {
+    // trailing singleton dimensions are not stored
+    mwSize dims[3] = {1, 1, 1};
+    for (mwSize d = 0; d < std::min<mwSize>(numDims, 3); ++d) {
+        dims[d] = mxGetDimensions(prhs[0])[d];
+    }
+    const std::size_t numVox = static_cast<std::size_t>(dims[0]) * dims[1] * dims[2];
+    const std::size_t numTerma = numDims > 3 ? mxGetDimensions(prhs[0])[3] : 1;
+    bool sameSize = mxGetNumberOfElements(prhs[1]) == numVox && mxGetNumberOfDimensions(prhs[1]) <= 3;
+    for (mwSize d = 0; sameSize && d < mxGetNumberOfDimensions(prhs[1]); ++d) {
+        sameSize = mxGetDimensions(prhs[1])[d] == dims[d];
+    }
+    if (!sameSize) {
         mexErrMsgIdAndTxt("matRad:collapsedConeMex:size", "TERMA and density must have the same size.");
     }
     if (mxGetNumberOfElements(prhs[2]) != 3) {
@@ -380,6 +389,10 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
         mexErrMsgIdAndTxt("matRad:collapsedConeMex:kernel",
                           "Kernel weights and attenuation coefficients must be nComponents x nDirs arrays.");
     }
+    if (numTerma != 1 && numTerma != static_cast<std::size_t>(numComps)) {
+        mexErrMsgIdAndTxt("matRad:collapsedConeMex:dims", "TERMA must have one or nComponents arrays along the fourth dimension.");
+    }
+    const std::ptrdiff_t termaStride = numTerma > 1 ? static_cast<std::ptrdiff_t>(numVox) : 0;
     if (nrhs > 6 && !mxIsEmpty(prhs[6]) && mxGetNumberOfElements(prhs[6]) != 3) {
         mexErrMsgIdAndTxt("matRad:collapsedConeMex:origin", "Origin must have three elements.");
     }
@@ -390,10 +403,10 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     }
 
     if (isSingle) {
-        plhs[0] = mxCreateNumericArray(numDims, dims, mxSINGLE_CLASS, mxREAL);
-        runMex<float>(nrhs, prhs, plhs, numDims, dims, numVox, numDirs, numComps, numThreads);
+        plhs[0] = mxCreateNumericArray(3, dims, mxSINGLE_CLASS, mxREAL);
+        runMex<float>(nrhs, prhs, plhs, dims, numVox, termaStride, numDirs, numComps, numThreads);
     } else {
-        plhs[0] = mxCreateNumericArray(numDims, dims, mxDOUBLE_CLASS, mxREAL);
-        runMex<double>(nrhs, prhs, plhs, numDims, dims, numVox, numDirs, numComps, numThreads);
+        plhs[0] = mxCreateNumericArray(3, dims, mxDOUBLE_CLASS, mxREAL);
+        runMex<double>(nrhs, prhs, plhs, dims, numVox, termaStride, numDirs, numComps, numThreads);
     }
 }

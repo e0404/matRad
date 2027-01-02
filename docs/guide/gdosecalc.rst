@@ -93,15 +93,49 @@ The collapsed cone convolution/superposition engine :class:`DoseEngines.matRad_P
 
 For each bixel the engine
 
-1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the focal spot of the virtual source model projected through the MLC leaf stack (``machine.meta.headGeometry.mlc``, else the collimator at ``machine.meta.SCD``) and with the blur of the leaf shape (``machine.meta.headGeometry.mlcEdgeBlurFWHM``, added in quadrature), multiplied by the photon fluence of the source model in the isocenter plane, the inverse square law, the attenuation along the radiological depth and the TERMA of the spectrum at the off-axis angle of the ray relative to the central axis spectrum (off-axis softening, ``getTermaSofteningFactor`` of the source model),
-2. transports the TERMA with collapsed cones (default 12 polar x 8 azimuthal directions, polar axis along the beam axis) on a sub-volume of the dose grid that extends ``scatterCutOff`` around the TERMA. For each direction the volume is traversed plane by plane on a sheared lattice anchored to the dose grid, so that every voxel is visited exactly once per direction, and the recursion of Ahnesjö is applied to the primary and scatter kernel components with density scaled step lengths (relative electron density of the ray tracing, interpolated on the dose grid),
+1. computes the TERMA on the dose grid voxels found by the ray tracer: rectangular bixel fluence convolved with the focal spot of the virtual source model projected through the MLC leaf stack (``machine.meta.headGeometry.mlc``, else the collimator at ``machine.meta.SCD``) and with the blur of the leaf shape (``machine.meta.headGeometry.mlcEdgeBlurFWHM``, added in quadrature), multiplied by the photon fluence of the source model in the isocenter plane, the inverse square law and the TERMA per fluence of the spectrum at the off-axis angle and the radiological depth of each voxel, separately for the primary and the scatter part of the kernel (see :ref:`ccc_hardening`),
+2. transports the TERMA with collapsed cones (default 12 polar x 8 azimuthal directions, polar axis along the beam axis, see :ref:`ccc_cones`) on a sub-volume of the dose grid that extends ``scatterCutOff`` around the TERMA. For each direction the volume is traversed plane by plane on a sheared lattice anchored to the dose grid, so that every voxel is visited exactly once per direction, and the recursion of Ahnesjö is applied to the primary and scatter kernel components with density scaled step lengths (relative electron density of the ray tracing, interpolated on the dose grid),
 3. returns the dose on the voxels within ``max(geometricLateralCutOff, scatterCutOff)`` around the ray, optionally reduced by the lateral dij sampling shared with the SVD engine (:func:`matRad_sampleDij`).
 
 For forward dose calculations with the default ``kernelSettings.tilt = 'beam'`` all bixels of a beam share the cone directions and the transport lattice. Since the transport is linear in the TERMA, the engine then accumulates the weighted TERMA of all bixels of a beam and runs a single transport per beam (``beamForward``, default *true*), which is much faster than the bixel by bixel calculation. Without the lateral cut-offs the result equals the dose influence matrix times the weights; with the cut-offs the beam level dose additionally contains the scatter of each bixel beyond ``scatterCutOff``.
 
 The kernel data is split into machine independent physics data and the beam quality of the machine. The kernel database ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat`` contains monoenergetic energy deposition kernels in water, computed with EGSnrc/EDKnrc for 18 energies between 0.1 and 25 MeV (covering nominal energies up to 25 MV), and the mass attenuation coefficients of water; the scripts that generate it are in ``tools/collapsedConeKernels``. At initialization the engine combines the monoenergetic kernels with the TERMA weights of the reference photon energy spectrum (``machine.data.energySpectrum`` or ``pln.propDoseCalc.energySpectrum``, given as tabulated histogram or as analytical spectrum of Fippel et al. or Ali and Rogers, see :class:`matRad_FluenceSpectrum` and the photon base data documentation; the reference spectrum averages a spectrum with off-axis softening over the central 100 cm² at 100 cm; :func:`matRad_combineCollapsedConeKernel`) and fits the polyenergetic kernel per polar bin with one exponential for the primary and one for the scatter component (:func:`matRad_fitCollapsedConeKernel`). The fit starts at half the smallest voxel size of the dose grid, since energy deposited closer to the interaction point stays in the source voxel. The fitted kernel is derived data and is cached by :func:`matRad_getCollapsedConeKernel` for identical database, spectrum and fit settings. ``photons_Generic.mat`` contains the spectrum of the focal photons of a 6 MV beam; other machines without spectrum use a generic spectrum of their nominal energy between 4 and 25 MV, interpolated from the published fits of Ali and Rogers (``matRad_PhotonSpectrumAliRogers.fromNominalEnergy``, flattened or flattening filter free according to ``machine.data.hasFlatteningFilter``); spectral bins outside the energy range of the database use the kernel of the closest energy, with a warning if they carry more than 1 % of the TERMA.
 
-The absolute dose is normalized at initialization so that the broad field central axis depth dose in water matches the analytical depth dose of the SVD pencil beam base data of the machine at ``normalizationDepth``. With ``hardeningCorrection`` (default) the TERMA uses the effective attenuation :math:`\mu(d) = \mu_0 / (1 + \beta d)` of the radiological depth :math:`d`, with :math:`\mu_0` and :math:`\beta` fitted to the same machine depth dose between 10 and 300 mm, which approximates the spectral hardening of the beam.
+The absolute dose is normalized at initialization so that the broad field central axis depth dose in water matches the analytical depth dose of the SVD pencil beam base data of the machine at ``normalizationDepth``.
+
+.. _ccc_hardening:
+
+Beam hardening in the collapsed cone engine
+###########################################
+
+The photon spectrum gets harder with depth and, behind a flattening filter, softer off axis. This changes the attenuation and also the kernel: the harder the spectrum, the larger the fraction of the energy in the primary part of the kernel. ``pln.propDoseCalc.hardeningCorrection`` selects how the engine takes this into account:
+
+* ``'spectrum'`` (default) calculates the TERMA from the energy spectrum and splits it into the energy of the two kernel parts (:func:`matRad_calcCollapsedConeTerma`), as `Hoban (1995) <https://doi.org/10.1118/1.597493>`_ does with the collision kerma and the rest of the TERMA. For the kernel part :math:`c` (primary or scatter), the off-axis angle :math:`\theta` and the radiological depth :math:`d`
+
+  .. math::
+
+      T_c(\theta, d) = \frac{1}{F_c} \frac{\sum_E f_c(E) \, E \, \varphi_\theta(E) \, \mu(E) \, e^{-\mu(E) d}}{\sum_E E \, \varphi_0(E)}
+
+  with the photon fluence :math:`\varphi_\theta(E)` of the spectrum, the energy fraction :math:`f_c(E)` of the part in the monoenergetic kernel and its fraction :math:`F_c` in the kernel of the reference spectrum, which is transported. The pencil beam data only set the absolute dose at ``normalizationDepth``.
+* ``'fit'`` uses one TERMA with the effective attenuation :math:`\mu(d) = \mu_0 / (1 + \beta d)`, with :math:`\mu_0` and :math:`\beta` fitted to the broad field depth dose of the pencil beam data between 10 and 300 mm, and scales it off axis with ``getTermaSofteningFactor`` of the source model. It suits machines whose spectrum does not match their beam, e.g. machines without a spectrum of their own, which use the generic spectrum of their nominal energy. The mean energies of accelerators of the same nominal energy differ: the TERMA of the generic 6 MV spectrum falls off 4 % more between 100 and 250 mm depth than that of the spectrum in ``photons_Generic.mat``.
+* ``'none'`` uses the constant attenuation coefficient ``machine.data.m`` in the same way.
+
+Compared to ``'fit'``, ``'spectrum'`` also follows the softening off axis: the dose on the diagonal of a 40 x 40 cm² field at 15 mm depth agrees with the measurement within 2 %, while it is up to 7 % too high with ``'fit'``.
+
+.. _ccc_cones:
+
+Cone directions and accuracy in water
+#####################################
+
+Most of the energy is scattered forward, and a wide forward cone collapsed onto its axis leaves a small field too early. The polar bins are therefore narrow in forward direction: with ``kernelSettings.polarBins = 'energy'`` each bin receives about the same energy of the kernel, but is at most 45° wide, as described by `Jacques et al. (2011) <https://doi.org/10.1118/1.3483785>`_. In water, 12 of these bins are as accurate as 48 bins of the same width (``'uniform'``).
+
+In comparison to Monte Carlo simulations of the source model of ``photons_Generic.mat`` in water (SSD 1000 mm, 2 x 2 to 40 x 40 cm², central axis, relative to 10 x 10 cm² at 100 mm depth), the dose deviates by 1 % (root mean square) between 50 and 250 mm depth and by at most 2.4 %, with 5 x 5 and 10 x 10 cm² too low at 250 mm. With 12 uniform bins it deviates by 1.5 % and up to 4 %. The remaining deviations come from two approximations that partly compensate each other:
+
+* The cones are not tilted along the diverging rays (``tilt`` ``'beam'``), which raises the dose of wide fields at depth, see `Liu et al. (1997) <https://doi.org/10.1118/1.597960>`_.
+* Each cone describes the primary and the scatter dose with exponentials that contain the energy of the tabulated kernels, which underestimates the scatter far from the interaction.
+
+Implementation of the collapsed cone transport
+##############################################
 
 The transport is implemented as C++ mex file ``matRad_collapsedConeMex`` with optional OpenMP parallelization, and as vectorized MATLAB/Octave implementation :func:`matRad_collapsedConeTransport` that is used automatically, with identical results up to the floating point summation order, when the mex file is not compiled. The MATLAB/Octave implementation transports all cone directions that share a dominant axis together, follows the precision of the TERMA and runs on the GPU for ``gpuArray`` inputs. The mex file is compiled with
 
@@ -115,7 +149,7 @@ The static C++ runtime is needed when the system compiler is newer than the one 
 
 The engine specific options in ``pln.propDoseCalc`` are listed in the :ref:`pln documentation <pln>`. Known limitations:
 
-* the spectral hardening is approximated by the effective attenuation above, the off-axis softening by the relative TERMA of the off-axis spectrum; the kernel is the one of the reference spectrum everywhere (no spectral kernel),
+* only the energy of the two kernel parts follows the local spectrum; their shape is the one of the reference spectrum everywhere,
 * the kernel is computed in water and scaled with the relative electron density,
 * with ``kernelSettings.tilt = 'ray'`` the transport lattice differs between bixels and the summed dose shows ray effect aliasing; the default ``'beam'`` tilt avoids it, but some residual ray effect remains for narrow fields in low density tissue,
 * the computation time grows with ``scatterCutOff``; smaller values underestimate the scatter dose of large fields. Dose influence matrices are computed bixel by bixel (about 1 s per bixel on a 3 mm grid with the default settings).

@@ -30,7 +30,7 @@ function [kernel, spectrumInfo] = matRad_getCollapsedConeKernel(edkDatabase, spe
 %   spectrum:               struct with the bin centers energy [MeV] and
 %                           the relative photon fluence per bin
 %   fitSettings:            struct with the fit settings numPolarAngles,
-%                           minRadius, numScatterExponentials and
+%                           polarBins, minRadius, numScatterExponentials and
 %                           scatterFitRadius, see matRad_fitCollapsedConeKernel
 %
 % output:

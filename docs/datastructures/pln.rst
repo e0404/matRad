@@ -161,7 +161,8 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
     Struct with the kernel and cone settings. Fields that are not given keep their default, unknown fields are ignored with a warning.
 
     * ``database``: database of monoenergetic energy deposition kernels, as file or struct (see :func:`matRad_getCollapsedConeKernel`). Default: the water kernels in ``matRad/doseCalc/collapsedCone/matRad_collapsedConeKernelDatabase_water.mat``.
-    * ``numPolarAngles``: number of polar cone bins, must divide 48. Default: *12*.
+    * ``numPolarAngles``: number of polar cone bins, at most 48 (a divisor of 48 if ``polarBins`` is ``'uniform'``). Default: *12*.
+    * ``polarBins``: ``'energy'`` (bins that receive about the same energy, i.e. narrow bins in forward direction) or ``'uniform'`` (bins of the same width). Default: *'energy'*.
     * ``numAzimuthalAngles``: number of azimuthal cones per polar bin. Default: *8*.
     * ``numScatterExponentials``: number of exponential terms of the scatter kernel (1 or 2). Default: *1*.
     * ``scatterFitRadius``: largest radius included in the fit of the scatter kernel. Default: *200* mm.
@@ -177,7 +178,11 @@ The following fields configure the collapsed cone engine (``pln.propDoseCalc.eng
 
 **pln.propDoseCalc.hardeningCorrection**
 
-    Use the fitted depth dependent effective attenuation of the TERMA. Default: *true*.
+    Attenuation and hardening of the beam with depth, see :ref:`ccc_hardening`. Default: *'spectrum'*.
+
+    * ``'spectrum'``: TERMA of the energy spectrum, separately for the primary and scatter part of the kernel.
+    * ``'fit'``: effective attenuation fitted to the depth dose of the pencil beam data.
+    * ``'none'``: constant attenuation coefficient of the pencil beam data.
 
 **pln.propDoseCalc.energySpectrum**
 

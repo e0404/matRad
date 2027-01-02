@@ -193,6 +193,34 @@ if exist('matRad_collapsedConeMex', 'file') == 3
     assertElementsAlmostEqual(doseMex, doseAll, 'absolute', 1e-12 * max(doseAll(:)));
 end
 
+function test_termaPerComponent
+% one TERMA per kernel component equals the sum of the transports of the
+% components with their own TERMA
+[terma, rho, voxelSize, dirs, wA, aA, wB, aB] = helper_heterogeneousInput();
+termaB = terma .* reshape(linspace(0.5, 1.5, numel(terma)), size(terma));
+termaB(:, :, 1) = 0;
+origin = [3 1 2];
+expected = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, wA, aA, origin) + ...
+    matRad_collapsedConeTransport(termaB, rho, voxelSize, dirs, wB, aB, origin);
+both = cat(4, terma, termaB);
+dose = matRad_collapsedConeTransport(both, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
+assertEqual(size(dose), size(rho));
+assertElementsAlmostEqual(dose, expected, 'absolute', 1e-12 * max(expected(:)));
+same = matRad_collapsedConeTransport(cat(4, terma, terma), rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
+shared = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
+assertElementsAlmostEqual(same, shared, 'absolute', 1e-12 * max(shared(:)));
+assertExceptionThrown(@() matRad_collapsedConeTransport(cat(4, both, terma), rho, voxelSize, dirs, [wA; wB], [aA; aB]));
+
+if exist('matRad_collapsedConeMex', 'file') == 3
+    doseMex = matRad_collapsedConeMex(both, rho, voxelSize, dirs, [wA; wB], [aA; aB], origin);
+    assertEqual(size(doseMex), size(rho));
+    assertElementsAlmostEqual(doseMex, expected, 'absolute', 1e-12 * max(expected(:)));
+    doseMex = matRad_collapsedConeMex(single(both), single(rho), voxelSize, dirs, [wA; wB], [aA; aB], origin);
+    assertTrue(isa(doseMex, 'single'));
+    assertElementsAlmostEqual(double(doseMex), expected, 'absolute', 1e-5 * max(expected(:)));
+    assertExceptionThrown(@() matRad_collapsedConeMex(cat(4, both, terma), rho, voxelSize, dirs, [wA; wB], [aA; aB]));
+end
+
 function test_energyConservationShortRange
 dims = [41 41 41];
 terma = zeros(dims);
@@ -282,6 +310,43 @@ assertElementsAlmostEqual(kernel.b(1, :), 0.1 * ones(1, 12), 'relative', 0.02);
 assertElementsAlmostEqual(kernel.b(2, :), 0.02 * ones(1, 12), 'relative', 0.02);
 assertElementsAlmostEqual(kernel.B(1, :) ./ sum(kernel.B, 1), 0.6 * ones(1, 12), 'relative', 0.02);
 assertTrue(all(kernel.residual.scatterCum < 1e-3));
+
+function test_energyPolarBins
+% bins of the same energy are narrow where the kernel deposits its energy
+edk.angleEdges = 0:3.75:180;
+edk.radiusEdges = [0 1 2 5 10];
+theta = 0.5 * (edk.angleEdges(1:end - 1) + edk.angleEdges(2:end));
+edk.primary = exp(-theta' / 20) * [0.4 0.3 0.2 0.1];
+edk.scatter = 0.5 * edk.primary;
+settings = struct('numPolarAngles', 12, 'polarBins', 'energy');
+kernel = matRad_fitCollapsedConeKernel(edk, settings);
+widths = diff(kernel.polarEdges);
+assertEqual(kernel.polarBins, 'energy');
+assertEqual(kernel.polarEdges([1 end]), [0 180]);
+assertEqual(numel(widths), 12);
+assertTrue(all(widths > 0) && max(widths) <= 45 + 1e-9);
+assertTrue(widths(1) < 15 && widths(end) > 15);
+% no energy is lost, and the forward bins share it more evenly than uniform ones
+assertElementsAlmostEqual(sum(kernel.A + kernel.B), 1.5 * sum(edk.primary(:)), 'relative', 1e-12);
+uniform = matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 12));
+assertTrue(max(kernel.A) < 0.6 * max(uniform.A));
+
+% any number of bins is possible; the largest width binds for few bins
+for n = [1 2 4 7 47 48]
+    settings.numPolarAngles = n;
+    kernel = matRad_fitCollapsedConeKernel(edk, settings);
+    widths = diff(kernel.polarEdges);
+    assertEqual(numel(widths), n);
+    assertTrue(all(widths > 0) && max(widths) <= max(45, 180 / n) + 3.75);
+end
+assertElementsAlmostEqual(kernel.polarEdges, edk.angleEdges);
+settings.numPolarAngles = 4;
+kernel = matRad_fitCollapsedConeKernel(edk, settings);
+assertElementsAlmostEqual(kernel.polarEdges, 0:45:180);
+
+settings.numPolarAngles = 49;
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, settings));
+assertExceptionThrown(@() matRad_fitCollapsedConeKernel(edk, struct('numPolarAngles', 12, 'polarBins', 'solidAngle')));
 
 function test_fitCollapsedConeKernelInvalidBins
 edk.angleEdges = 0:3.75:180;
