@@ -30,8 +30,10 @@ function [poly, spectrumInfo] = matRad_combineCollapsedConeKernel(edkDatabase, s
 %   spectrumInfo:   struct with the normalized spectrum (energy, fluence),
 %                   the attenuation coefficients muRho, the normalized
 %                   TERMA weights of the bins (termaWeight), the kernel
-%                   energies and their weights (kernelEnergies,
-%                   kernelWeights), and the TERMA fractions below and above
+%                   energies, their weights and their energy fractions in
+%                   the primary and scatter part (kernelEnergies,
+%                   kernelWeights, kernelEnergyFractions with two rows),
+%                   and the TERMA fractions below and above
 %                   the energy range of the database (termaBelowRange,
 %                   termaAboveRange)
 %
@@ -90,6 +92,8 @@ spectrumInfo.muRho = muRho;
 spectrumInfo.termaWeight = termaWeight;
 spectrumInfo.kernelEnergies = kernelEnergies;
 spectrumInfo.kernelWeights = kernelWeights;
+spectrumInfo.kernelEnergyFractions = [reshape(arrayfun(@(k) sum(double(k.primary(:))), kernels), 1, []); ...
+                                      reshape(arrayfun(@(k) sum(double(k.scatter(:))), kernels), 1, [])];
 spectrumInfo.termaBelowRange = sum(termaWeight(energy < kernelEnergies(1)));
 spectrumInfo.termaAboveRange = sum(termaWeight(energy > kernelEnergies(end)));
 

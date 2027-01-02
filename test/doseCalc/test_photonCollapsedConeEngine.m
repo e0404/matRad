@@ -245,7 +245,11 @@ voxWorld = matRad_cubeIndex2worldCoords(voxIx, ct);
 source = stf.isoCenter + stf.sourcePoint;
 invSquare = (machine.meta.SAD ./ sqrt(sum((voxWorld - repmat(source, numel(rows), 1)).^2, 2))).^2;
 
-terma = DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(engine.hardeningMu0, engine.hardeningBeta, depth) .* invSquare;
+% with one energy there is no hardening: both kernel parts get the same exponential TERMA
+mu = matRad_FluenceSpectrum.massAttenuation('water', 1) / 10;
+assertEqual(engine.hardeningCorrection, 'spectrum');
+terma = mu * exp(-mu * depth) .* invSquare;
+assertElementsAlmostEqual(engine.termaPerFluence(0, depth), mu * exp(-mu * depth) * [1 1], 'relative', 1e-10);
 expected = engine.normalizationFactor * sum(engine.kernel.A + engine.kernel.B) * terma;
 assertElementsAlmostEqual(profile, expected, 'relative', 0.01);
 
@@ -263,23 +267,110 @@ assertTrue(mu0 > 0 && beta > 0);
 depths = [30 100 200 300];
 reference = DoseEngines.matRad_PhotonCollapsedConeEngine.calcAnalyticalDepthDose(machine, depths);
 reference = reference / reference(2);
-corrected = DoseEngines.matRad_PhotonCollapsedConeEngine.calcBroadFieldDepthDose(kernel, mu0, depths, 5, beta);
+terma = @(mu, b) @(z) DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(mu, b, z);
+corrected = DoseEngines.matRad_PhotonCollapsedConeEngine.calcBroadFieldDepthDose(kernel, terma(mu0, beta), depths, 5);
 corrected = corrected / corrected(2);
-mono = DoseEngines.matRad_PhotonCollapsedConeEngine.calcBroadFieldDepthDose(kernel, machine.data.m, depths, 5, 0);
+mono = DoseEngines.matRad_PhotonCollapsedConeEngine.calcBroadFieldDepthDose(kernel, terma(machine.data.m, 0), depths, 5);
 mono = mono / mono(2);
 assertTrue(max(abs(corrected ./ reference - 1)) < 0.02);
 assertTrue(max(abs(corrected ./ reference - 1)) < max(abs(mono ./ reference - 1)));
 assertElementsAlmostEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(0.005, 0, depths), ...
                           0.005 * exp(-0.005 * depths), 'relative', 1e-14);
 
-function test_hardeningCorrectionDisabled
+function test_hardeningCorrectionOptions
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
-pln.propDoseCalc.hardeningCorrection = false;
+machine = matRad_loadMachine(pln);
+pln.propDoseCalc.hardeningCorrection = 'none';
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
-machine = matRad_loadMachine(pln);
 assertEqual(engine.hardeningBeta, 0);
 assertEqual(engine.hardeningMu0, machine.data.m);
+assertElementsAlmostEqual(engine.termaPerFluence(0, [0; 55]), machine.data.m * exp(-machine.data.m * [0; 55]), 'relative', 1e-10);
+
+% the fitted attenuation is interpolated between the depths of the table
+pln.propDoseCalc.hardeningCorrection = 'fit';
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+assertTrue(engine.hardeningBeta > 0);
+depths = [3; 47; 333];
+expected = DoseEngines.matRad_PhotonCollapsedConeEngine.termaDepthFactor(engine.hardeningMu0, engine.hardeningBeta, depths);
+assertElementsAlmostEqual(engine.termaPerFluence(0, depths), expected, 'relative', 2e-4);
+
+for value = {'auto', true}
+    pln.propDoseCalc.hardeningCorrection = value{1};
+    engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+    assertExceptionThrown(@() engine.calcDoseInfluence(ct, cst, stf));
+end
+
+function test_spectralTerma
+% a mixture of two energies deposits the energy of its monoenergetic parts
+[edkDatabase, ~] = helper_shortRangeDatabase();
+edkDatabase.kernels(2) = edkDatabase.kernels(1);
+edkDatabase.kernels(2).energy = 4;
+edkDatabase.kernels(2).primary = 1.2 * edkDatabase.kernels(1).primary;
+edkDatabase.kernels(2).scatter = 0.5 * edkDatabase.kernels(1).scatter;
+spectrum = struct('energy', [1 4], 'fluence', [3 1]);
+[poly, info] = matRad_combineCollapsedConeKernel(edkDatabase, spectrum);
+part = @(k) [sum(k.primary(:)), sum(k.scatter(:))];
+assertElementsAlmostEqual(info.kernelEnergyFractions, [part(edkDatabase.kernels(1)); part(edkDatabase.kernels(2))]', 'relative', 1e-12);
+
+depths = [0 100 300];
+mu = matRad_FluenceSpectrum.massAttenuation('water', [1 4]) / 10;
+terma = matRad_calcCollapsedConeTerma(spectrum, depths, info);
+expected = 0.75 * mu(1) * exp(-mu(1) * depths') * part(edkDatabase.kernels(1)) + ...
+    0.25 * 4 * mu(2) * exp(-mu(2) * depths') * part(edkDatabase.kernels(2));
+assertElementsAlmostEqual(terma, expected, 'relative', 1e-12);
+% the hardened beam deposits more of its energy in the primary part
+assertTrue(all(diff(terma(:, 1) ./ sum(terma, 2)) > 0));
+
+% energies between and beyond those of the kernels
+between = matRad_calcCollapsedConeTerma(struct('energy', 2.5, 'fluence', 1), 0, info);
+assertElementsAlmostEqual(between / sum(between), mean(info.kernelEnergyFractions, 2)' / sum(mean(info.kernelEnergyFractions, 2)), 'relative', 1e-12);
+beyond = matRad_calcCollapsedConeTerma(struct('energy', 10, 'fluence', 1), 0, info);
+assertElementsAlmostEqual(beyond(1) / beyond(2), info.kernelEnergyFractions(1, 2) / info.kernelEnergyFractions(2, 2), 'relative', 1e-12);
+assertTrue(isstruct(poly));
+
+function test_spectralTermaOfEngine
+% the two TERMAs of the Generic machine: both equal the TERMA at the surface
+% for the kernel's own spectrum, the primary part grows with depth and
+% shrinks off axis, and the dose at the normalization depth is the machine's
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+machine = matRad_loadMachine(pln);
+engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
+engine.calcDoseInfluence(ct, cst, stf);
+assertEqual(engine.hardeningCorrection, 'spectrum');
+assertTrue(isempty(engine.hardeningMu0));
+assertEqual(size(engine.termaTable.terma, 3), 2);
+
+energy = [sum(engine.kernel.A(:)), sum(engine.kernel.B(:))];
+fraction = @(t) t(:, 1) * energy(1) ./ (t * energy');
+onAxis = fraction(engine.termaPerFluence(0, [0; 100; 250]));
+offAxis = fraction(engine.termaPerFluence(200, [0; 100; 250]));
+assertElementsAlmostEqual(onAxis(1), energy(1) / sum(energy), 'absolute', 5e-3);
+assertTrue(all(diff(onAxis) > 0.01));
+assertTrue(all(offAxis < onAxis - 0.01));
+
+% interpolation between the nodes of the table
+spectrum = engine.activeSourceModel.getBinnedSpectrum(0);
+depths = [0; 47; 333];
+exact = matRad_calcCollapsedConeTerma(spectrum, depths, engine.kernelSpectrumInfo) / sum(spectrum.fluence .* spectrum.energy);
+terma = engine.termaPerFluence(0, depths) .* repmat(energy, 3, 1);
+assertElementsAlmostEqual(terma, exact, 'relative', 2e-4);
+
+dose = engine.calcBroadFieldDepthDose(engine.kernel, @(z) engine.termaPerFluence(0, z), 100, 6) * engine.normalizationFactor;
+assertElementsAlmostEqual(dose, engine.calcAnalyticalDepthDose(machine, 100), 'relative', 1e-12);
+
+function test_twoScatterExponentials
+% the spectral correction with two scatter exponentials (one TERMA for both)
+[ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
+pln.propDoseCalc.kernelSettings.numScatterExponentials = 2;
+dij = matRad_calcDoseInfluence(ct, cst, stf, pln);
+pln.propDoseCalc.kernelSettings.numScatterExponentials = 1;
+reference = matRad_calcDoseInfluence(ct, cst, stf, pln);
+dose = full(sum(dij.physicalDose{1}, 2));
+reference = full(sum(reference.physicalDose{1}, 2));
+ix = reference > 0.2 * max(reference);
+assertElementsAlmostEqual(dose(ix), reference(ix), 'relative', 0.03);
 
 function test_energySpectrumSelection
 pln = struct('radiationMode', 'photons', 'machine', 'Generic');
@@ -407,7 +498,7 @@ engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 dij = engine.calcDoseInfluence(ct, cst, stf);
 assertTrue(nnz(dij.physicalDose{1}) > 0);
 assertFalse(engine.activeSourceModel.hasSpectrum());
-assertTrue(isempty(engine.termaSoftening));
+assertElementsAlmostEqual(engine.termaPerFluence(200, 100), engine.termaPerFluence(0, 100), 'relative', 1e-12);
 assertEqual(engine.kernelSpectrumInfo.kernelWeights, double(engine.kernelSpectrumInfo.kernelEnergies == 2));
 
 function test_sourceModelOfMachine
@@ -430,11 +521,13 @@ blur = machine.meta.headGeometry.mlcEdgeBlurFWHM;
 assertElementsAlmostEqual(engine.penumbraFWHM, sqrt((model.focalSpotFWHM * magnification).^2 + blur.^2), 'relative', 1e-12);
 assertTrue(engine.penumbraFWHM(1) > engine.penumbraFWHM(2));
 assertElementsAlmostEqual(engine.fluenceProfile, model.getFluenceProfile(SAD, 1), 'relative', 1e-12);
-softening = engine.termaSoftening;
-assertFalse(isempty(softening));
-assertTrue(softening.radius(end) >= engine.fluenceProfile(end, 1));
-expected = model.getTermaSofteningFactor(atand(softening.radius([1 end]) / SAD), softening.depth([1 end]));
-assertElementsAlmostEqual(softening.factor([1 end], [1 end]), expected, 'relative', 1e-12);
+table = engine.termaTable;
+assertTrue(table.radius(end) >= engine.fluenceProfile(end, 1));
+% the energy of both kernel parts follows the softening factor, except that the
+% energy deposited beyond the radius of the kernels depends on the spectrum
+energy = table.terma(:, 1:11, 1) * sum(engine.kernel.A(:)) + table.terma(:, 1:11, 2) * sum(engine.kernel.B(:));
+expected = model.getTermaSofteningFactor(atand(table.radius([1 end]) / SAD), table.depth([1 11]));
+assertElementsAlmostEqual(energy([1 end], [1 11]) ./ energy([1 1], [1 11]), expected, 'relative', 1e-2);
 reference = model.getSpectrum().getReferenceSpectrum();
 assertElementsAlmostEqual(engine.kernelSpectrumInfo.fluence, reference.fluence, 'relative', 1e-12);
 assertEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.supportedSourceModels, {'tacke'});
@@ -452,11 +545,12 @@ engine.calcDoseInfluence(ct, cst, stf);
 assertElementsAlmostEqual(engine.penumbraFWHM, sqrt(([1 3] * magnification).^2 + blur.^2), 'relative', 1e-12);
 assertEqual(sort(engine.activeSourceModel.inferredProperties), sort({'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
 % the inferred dose-shaped fluence is not softened again
-assertTrue(isempty(engine.termaSoftening));
+assertEqual(engine.hardeningCorrection, 'spectrum');
+assertElementsAlmostEqual(engine.termaPerFluence(200, 100), engine.termaPerFluence(0, 100), 'relative', 1e-12);
 
 function test_offAxisSofteningOfTerma
-% the TERMA of an off-axis ray is scaled with the softening factor of its
-% spectrum, compared to the same model with a dose-shaped fluence table
+% the TERMA of an off-axis ray is scaled with the softening factor of the
+% spectrum at the radius of each voxel, compared to the same model with a dose-shaped fluence table
 [ct, cst, pln] = helper_waterBox(24, 6, 4, 12);
 pln.propStf.isoCenter = pln.propStf.isoCenter + [60 0 0];
 stf = matRad_generateStf(ct, cst, pln);
@@ -467,6 +561,7 @@ stf.numOfRays = 1;
 stf.totalNumOfBixels = 1;
 stf.numOfBixelsPerRay = 1;
 machine = matRad_loadMachine(pln);
+pln.propDoseCalc.hardeningCorrection = 'fit';
 engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 dose = engine.calcDoseForward(ct, cst, stf, 1);
 pln.propDoseCalc.sourceModel = machine.data.sourceModels.tacke;
@@ -474,12 +569,11 @@ pln.propDoseCalc.sourceModel.type = 'tacke';
 pln.propDoseCalc.sourceModel.fluenceType = 'dose';
 engineDose = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 doseShaped = engineDose.calcDoseForward(ct, cst, stf, 1);
-assertTrue(isempty(engineDose.termaSoftening));
 ix = doseShaped.physicalDose > 0.1 * max(doseShaped.physicalDose(:));
 ratio = dose.physicalDose(ix) ./ doseShaped.physicalDose(ix);
-softening = engine.termaSoftening;
-bounds = interp1(softening.radius, softening.factor, rRay);
-assertTrue(all(ratio > min(bounds) - 1e-3 & ratio < max(bounds) + 1e-3));
+table = engine.termaTable;
+bounds = interp1(table.radius, table.terma ./ repmat(table.terma(1, :), numel(table.radius), 1), rRay + [-12 12]);
+assertTrue(all(ratio > min(bounds(:)) - 1e-3 & ratio < max(bounds(:)) + 1e-3));
 assertTrue(max(ratio) - min(ratio) > 1e-3);
 
 function test_sourceModelInferredFromPencilBeamData
@@ -493,7 +587,8 @@ engine = DoseEngines.matRad_PhotonCollapsedConeEngine(pln);
 engine.calcDoseInfluence(ct, cst, stf);
 assertEqual(sort(engine.activeSourceModel.inferredProperties), ...
             sort({'focalSpotFWHM', 'fluence', 'fluencePlaneDistance', 'fluenceRadius', 'fluenceType'}));
-assertTrue(isempty(engine.termaSoftening));
+assertEqual(engine.hardeningCorrection, 'spectrum');
+assertElementsAlmostEqual(engine.termaPerFluence(200, 100), engine.termaPerFluence(0, 100), 'relative', 1e-12);
 assertElementsAlmostEqual(engine.penumbraFWHM, machine.data.penumbraFWHMatIso * [1 1], 'relative', 1e-12);
 profile = machine.data.primaryFluence;
 assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluenceProfile(:, 2), profile(:, 1)), profile(:, 2), 'absolute', 1e-14);
@@ -502,19 +597,14 @@ assertElementsAlmostEqual(interp1(engine.fluenceProfile(:, 1), engine.fluencePro
                           interp1(profile(:, 1), profile(:, 2), r), 'absolute', 1e-12);
 helper_assertSameSpectrum(engine.spectrumModel, matRad_FluenceSpectrum.create(machine.data.spectra.total));
 
-function test_terma
+function test_bixelFluence
 % the bixel edges can have different penumbrae in x and z
 isoLatDists = [0 0; 6 0; 0 6; 6 6];
-fluence = [0 1; 500 1];
-radDepths = zeros(4, 1);
-geoDists = 1000 * ones(4, 1);
-terma = DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, [1 4], 12, fluence, [0 0 0], radDepths, geoDists, isoLatDists);
+fluence = DoseEngines.matRad_PhotonCollapsedConeEngine.bixelFluence([1 4], 12, isoLatDists);
 edge = @(u, s) 0.5 * (erf((u + 6) / (sqrt(2) * s)) - erf((u - 6) / (sqrt(2) * s)));
-assertElementsAlmostEqual(terma, 0.005 * edge(isoLatDists(:, 1), 1) .* edge(isoLatDists(:, 2), 4), 'relative', 1e-12);
-assertElementsAlmostEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, 2, 12, fluence, [0 0 0], radDepths, ...
-                                                                                 geoDists, isoLatDists), ...
-                          DoseEngines.matRad_PhotonCollapsedConeEngine.calcTerma(1000, 0.005, [2 2], 12, fluence, [0 0 0], radDepths, ...
-                                                                                 geoDists, isoLatDists), 'relative', 1e-14);
+assertElementsAlmostEqual(fluence, edge(isoLatDists(:, 1), 1) .* edge(isoLatDists(:, 2), 4), 'relative', 1e-12);
+assertElementsAlmostEqual(DoseEngines.matRad_PhotonCollapsedConeEngine.bixelFluence(2, 12, isoLatDists), ...
+                          DoseEngines.matRad_PhotonCollapsedConeEngine.bixelFluence([2 2], 12, isoLatDists), 'relative', 1e-14);
 
 function test_invalidKernelSettings
 [ct, cst, pln, stf] = helper_waterBox(12, 6, 4, 12);
@@ -524,7 +614,10 @@ pln.propDoseCalc.kernelSettings.tilt = 'beam';
 pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 0;
 assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
 pln.propDoseCalc.kernelSettings.numAzimuthalAngles = 4;
+pln.propDoseCalc.kernelSettings.numPolarAngles = 49;
+assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
 pln.propDoseCalc.kernelSettings.numPolarAngles = 7;
+pln.propDoseCalc.kernelSettings.polarBins = 'uniform';
 assertExceptionThrown(@() matRad_calcDoseInfluence(ct, cst, stf, pln));
 
 function test_unknownKernelSettingWarns

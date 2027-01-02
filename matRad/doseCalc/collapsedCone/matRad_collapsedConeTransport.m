@@ -47,8 +47,10 @@ function dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, weigh
 %   dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, weights, att, origin)
 %
 % input:
-%   terma:      3D array of TERMA (double or single, optionally gpuArray)
-%   rho:        3D array of relative electron densities (same size)
+%   terma:      3D array of TERMA (double or single, optionally gpuArray),
+%               or 4D array with one TERMA per kernel component (size
+%               nComponents along the fourth dimension)
+%   rho:        3D array of relative electron densities (size of one TERMA)
 %   voxelSize:  voxel size along the three array dimensions [mm]
 %   dirs:       3 x nDirs unit transport directions in array axes
 %   weights:    nComponents x nDirs kernel weights of the exponential
@@ -58,8 +60,8 @@ function dose = matRad_collapsedConeTransport(terma, rho, voxelSize, dirs, weigh
 %               in the global grid. Default: [0 0 0]
 %
 % output:
-%   dose:       3D array of deposited dose (same size, precision and
-%               device as terma)
+%   dose:       3D array of deposited dose (size of rho, precision and
+%               device of terma)
 %
 % References
 %   [1] Ahnesjo, Med. Phys. 16, 577 (1989)
@@ -85,6 +87,9 @@ matRad_cfg = MatRad_Config.instance();
 if size(weights, 2) ~= size(dirs, 2) || ~isequal(size(weights), size(att))
     matRad_cfg.dispError('Kernel weights and attenuation coefficients must be nComponents x nDirs arrays.');
 end
+if ~any(size(terma, 4) == [1 size(weights, 1)]) || ~isequal([size(terma, 1) size(terma, 2) size(terma, 3)], [size(rho, 1) size(rho, 2) size(rho, 3)])
+    matRad_cfg.dispError('TERMA must have the size of the density, with one or nComponents arrays along the fourth dimension.');
+end
 
 % working precision and device follow the TERMA (and the density for the device)
 precision = 'double';
@@ -101,8 +106,7 @@ dirs = double(matRad_gatherCompat(dirs));
 weights = double(matRad_gatherCompat(weights));
 att = double(matRad_gatherCompat(att));
 origin = double(matRad_gatherCompat(origin(:)'));
-n = ones(1, 3);
-n(1:ndims(terma)) = size(terma);
+n = [size(terma, 1) size(terma, 2) size(terma, 3)];
 s = double(matRad_gatherCompat(voxelSize(:)'));
 numDirs = size(dirs, 2);
 dose = matRad_zerosLike(n, terma);
@@ -120,7 +124,7 @@ for k = 1:3
     t2 = mod(k + 1, 3) + 1;
     perm = [t1 t2 k];
     geometry = struct('n', n(perm), 's', s(perm), 'origin', origin(perm));
-    termaPerm = permute(terma, perm);
+    termaPerm = permute(terma, [perm 4]);
     rhoPerm = permute(rho, perm);
     dosePerm = matRad_zerosLike(geometry.n, terma);
     for forward = [true false]
@@ -164,6 +168,12 @@ if ~any(keep(:))
     return
 end
 dirOfColumn = dirOfColumn(keep)';
+% TERMA of each column: that of its component, or the one shared by all
+termaOfColumn = 1;
+if size(terma, 4) > 1
+    termaOfColumn = repmat((1:numComps)', 1, numDirs);
+    termaOfColumn = termaOfColumn(keep)';
+end
 precision = matRad_underlyingTypeCompat(terma);
 useGPU = matRad_isgpuarrayCompat(terma);
 weights = matRad_toWorkArray(reshape(weights(keep), 1, 1, []), precision, useGPU);
@@ -178,8 +188,8 @@ end
 
 % rows and columns of each plane that contain TERMA (on the host, so that
 % the loop needs no device queries)
-termaRows = matRad_gatherCompat(reshape(any(terma, 2), n1, nk));
-termaCols = matRad_gatherCompat(reshape(any(terma, 1), n2, nk));
+termaRows = matRad_gatherCompat(reshape(any(any(terma, 2), 4), n1, nk));
+termaCols = matRad_gatherCompat(reshape(any(any(terma, 1), 4), n2, nk));
 
 % the flow carries a border of one voxel that stays zero, so that shifting
 % moves zeros in at the edges of the volume
@@ -218,7 +228,7 @@ for plane = planes
     % Ahnesjo recursion for all columns (as in matRad_collapsedConeMex),
     % with negX = -x, negExpm1 = -(1 - exp(-x)) and g = (1 - exp(-x)) / x
     rhoPlane = rho(i1, i2, plane);
-    termaPlane = terma(i1, i2, plane);
+    termaPlane = reshape(terma(i1, i2, plane, termaOfColumn), numel(i1), numel(i2), []);
     flowBox = flow(i1 + 1, i2 + 1, :);
     if useGPU
         % one fused element-wise kernel instead of many small array operations

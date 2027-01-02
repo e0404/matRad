@@ -20,8 +20,17 @@ function kernel = matRad_fitCollapsedConeKernel(edk, settings)
 %               radiusEdges [mm], primary and scatter (nCones x nShells)
 %   settings:   struct with the fit settings
 %                 numPolarAngles          number of polar bins, a positive
-%                                         integer that divides the number
-%                                         of cones (required)
+%                                         integer not larger than the number
+%                                         of cones, with uniform bins a
+%                                         divisor of it (required)
+%                 polarBins               'uniform' (same number of cones in
+%                                         all bins) or 'energy' (about the
+%                                         same deposited energy in all bins,
+%                                         but at most 45 degrees, or 180
+%                                         degrees / numPolarAngles, wide [2]:
+%                                         narrow bins in forward direction,
+%                                         where most of the energy goes).
+%                                         Default: 'uniform'
 %                 minRadius               smallest radius [mm] included in
 %                                         the fit and in the residuals.
 %                                         Default: 0
@@ -39,8 +48,8 @@ function kernel = matRad_fitCollapsedConeKernel(edk, settings)
 % three for two exponentials.
 %
 % output:
-%   kernel:         struct with the fit settings numPolarAngles, minRadius,
-%                   numScatterExponentials and scatterFitRadius, the polar bin
+%   kernel:         struct with the fit settings numPolarAngles, polarBins,
+%                   minRadius, numScatterExponentials and scatterFitRadius, the polar bin
 %                   edges polarEdges and solid angle bisectors polarAngles
 %                   [deg], the primary weight and attenuation coefficient A and
 %                   a (1 x nBins, 1/mm of water), the scatter weights and
@@ -55,6 +64,7 @@ function kernel = matRad_fitCollapsedConeKernel(edk, settings)
 %
 % References
 %   [1] Ahnesjo, Med. Phys. 16, 577 (1989)
+%   [2] Jacques et al., Med. Phys. 38, 294 (2011), section II.D.3
 %
 % %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 %
@@ -75,15 +85,15 @@ minRadius = settings.minRadius;
 numScatterExponentials = settings.numScatterExponentials;
 scatterFitRadius = settings.scatterFitRadius;
 
-nCones = size(edk.primary, 1);
-conesPerBin = nCones / numPolarAngles;
+binStart = matRad_getPolarBins(edk, settings);
 
 kernel = struct();
 kernel.numPolarAngles = numPolarAngles;
+kernel.polarBins = settings.polarBins;
 kernel.minRadius = minRadius;
 kernel.numScatterExponentials = numScatterExponentials;
 kernel.scatterFitRadius = scatterFitRadius;
-kernel.polarEdges = edk.angleEdges(1:conesPerBin:end);
+kernel.polarEdges = edk.angleEdges(binStart);
 cosEdges = cosd(kernel.polarEdges);
 kernel.polarAngles = acosd(0.5 * (cosEdges(1:end - 1) + cosEdges(2:end)));
 
@@ -102,7 +112,7 @@ for c = 1:2
     err = zeros(3, numPolarAngles);
     tail = zeros(1, numPolarAngles);
     for p = 1:numPolarAngles
-        rows = (p - 1) * conesPerBin + (1:conesPerBin);
+        rows = binStart(p):binStart(p + 1) - 1;
         y = sum(val(rows, :), 1);
         energy = sum(y);
         if energy <= 0
@@ -135,14 +145,42 @@ end
 
 end
 
+function binStart = matRad_getPolarBins(edk, settings)
+% Returns the first cone of each polar bin and the number of cones + 1, i.e.
+% the indices of the bin edges in edk.angleEdges
+nCones = size(edk.primary, 1);
+numBins = settings.numPolarAngles;
+if strcmp(settings.polarBins, 'uniform')
+    binStart = 1:nCones / numBins:nCones + 1;
+    return
+end
+
+% collect the cones from the backward to the forward direction until a bin
+% has its share of the remaining energy or its largest width
+edges = edk.angleEdges;
+maxWidth = max(45, 180 / numBins) * (1 + 1e-9);
+coneEnergy = sum(edk.primary + edk.scatter, 2);
+binStart = [ones(1, numBins) nCones + 1];
+for p = numBins:-1:2
+    last = binStart(p + 1) - 1;
+    share = sum(coneEnergy(1:last)) / p;
+    first = last;
+    while first > p && edges(last + 1) - edges(first - 1) <= maxWidth && ...
+            (sum(coneEnergy(first:last)) < share || edges(first) > (p - 1) * maxWidth)
+        first = first - 1;
+    end
+    binStart(p) = first;
+end
+end
+
 function settings = matRad_validateFitSettings(edk, settings)
 % Completes the settings with the defaults and checks them against each
-% other and the kernel: the polar bins have to divide the cones, and every
+% other and the kernel: uniform polar bins have to divide the cones, and every
 % component needs enough kernel shells in its fit range for the number of
 % free parameters of its fit.
 matRad_cfg = MatRad_Config.instance();
 
-defaults = struct('numPolarAngles', [], 'minRadius', 0, 'numScatterExponentials', 1, 'scatterFitRadius', Inf);
+defaults = struct('numPolarAngles', [], 'polarBins', 'uniform', 'minRadius', 0, 'numScatterExponentials', 1, 'scatterFitRadius', Inf);
 if ~isstruct(settings) || ~isscalar(settings)
     matRad_cfg.dispError('The fit settings must be a struct.');
 end
@@ -159,8 +197,13 @@ end
 
 nCones = size(edk.primary, 1);
 n = settings.numPolarAngles;
-if ~(isscalar(n) && n >= 1 && n == fix(n) && mod(nCones, n) == 0)
-    matRad_cfg.dispError('numPolarAngles must be a positive integer that divides the %d kernel cones.', nCones);
+if ~ischar(settings.polarBins) || ~any(strcmp(settings.polarBins, {'uniform', 'energy'}))
+    matRad_cfg.dispError('polarBins must be ''uniform'' or ''energy''.');
+end
+if ~(isscalar(n) && n >= 1 && n <= nCones && n == fix(n))
+    matRad_cfg.dispError('numPolarAngles must be a positive integer not larger than the %d kernel cones.', nCones);
+elseif strcmp(settings.polarBins, 'uniform') && mod(nCones, n) ~= 0
+    matRad_cfg.dispError('numPolarAngles must divide the %d kernel cones for uniform polarBins.', nCones);
 end
 if ~(isscalar(settings.minRadius) && settings.minRadius >= 0 && isfinite(settings.minRadius))
     matRad_cfg.dispError('minRadius must be a finite, non-negative scalar.');
